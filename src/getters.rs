@@ -1,389 +1,339 @@
 // Rust language amplification derive library providing multiple generic trait
 // implementations, type wrappers, derive macros and other language enhancements
 //
+// SPDX-License-Identifier: Apache-2.0
+//
 // Written in 2019-2020 by
 //     Dr. Maxim Orlovsky <orlovsky@pandoracore.com>
 //
-// To the extent possible under law, the author(s) have dedicated all
-// copyright and related and neighboring rights to this software to
-// the public domain worldwide. This software is distributed without
-// any warranty.
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not
+// use this file except in compliance with the License. You may obtain a copy of
+// the License at <http://www.apache.org/licenses/LICENSE-2.0>
 //
-// You should have received a copy of the MIT License
-// along with this software.
-// If not, see <https://opensource.org/licenses/MIT>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+// WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+// License for the specific language governing permissions and limitations under
+// the License.
 
-use std::collections::HashMap;
-use std::convert::TryInto;
-use std::iter::FromIterator;
-
-use amplify_syn::{ArgValue, ArgValueReq, AttrReq, ParametrizedAttr, ValueClass};
+use amplify_syn::{ArgValueReq, AttrReq, ValueClass, collect_all};
 use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
-use quote::ToTokens;
+use quote::{quote, quote_spanned};
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
-use syn::{
-    Attribute, Data, DataStruct, DeriveInput, Error, Field, Fields, ImplGenerics, LitStr, Result,
-    TypeGenerics, WhereClause,
-};
+use syn::{Attribute, Data, DeriveInput, Error, Field, Fields, LitStr, Result};
 
-pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream2> {
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
-    let struct_name = &input.ident;
-
-    let mut global_param = ParametrizedAttr::with("getter", &input.attrs)?;
-    let _ = GetterDerive::try_from(&mut global_param, true)?;
-
-    match input.data {
-        Data::Struct(data) => derive_struct_impl(
-            data,
-            struct_name,
-            global_param,
-            impl_generics,
-            ty_generics,
-            where_clause,
-        ),
-        Data::Enum(_) => {
-            Err(Error::new_spanned(&input, "Deriving getters is not supported in enums"))
-        }
-        Data::Union(_) => {
-            Err(Error::new_spanned(&input, "Deriving getters is not supported in unions"))
-        }
+/// The content of `#[getter(...)]` on a structure and, with `skip` and
+/// `base_name` added, on a field.
+fn rules(field: bool) -> AttrReq {
+    let rules = AttrReq::new("getter")
+        .arg("prefix", ArgValueReq::with_default(""))
+        .arg("all", ArgValueReq::Prohibited)
+        .arg("as_copy", ArgValueReq::with_default(""))
+        .arg("as_clone", ArgValueReq::with_default(""))
+        .arg("as_ref", ArgValueReq::Optional(ValueClass::Str))
+        .arg("as_mut", ArgValueReq::with_default("_mut"))
+        .arg("crate", ArgValueReq::Prohibited)
+        .arg("self", ArgValueReq::Prohibited)
+        .arg("super", ArgValueReq::Prohibited)
+        .conflict("all", &["as_copy", "as_clone", "as_ref", "as_mut"])
+        .conflict("as_copy", &["as_clone"])
+        .conflict("crate", &["self", "super"])
+        .conflict("self", &["super"]);
+    if !field {
+        return rules;
     }
+    rules
+        .arg("skip", ArgValueReq::Prohibited)
+        .arg("base_name", ArgValueReq::required(ValueClass::Str))
 }
 
-#[derive(Clone)]
-struct GetterDerive {
-    pub prefix: LitStr,
-    // pub doc: Attribute,
-    pub skip: bool,
-    pub copy: bool,
-    pub base: Option<LitStr>,
-    pub main: Option<LitStr>,
-    pub as_ref: Option<LitStr>,
-    pub as_mut: Option<LitStr>,
+#[derive(Copy, Clone)]
+enum Visibility {
+    Crate,
+    SelfMod,
+    Super,
 }
 
-impl GetterDerive {
-    #[allow(clippy::blocks_in_if_conditions)]
-    fn try_from(attr: &mut ParametrizedAttr, global: bool) -> Result<GetterDerive> {
-        let mut map = HashMap::from_iter(vec![
-            ("prefix", ArgValueReq::with_default("")),
-            ("all", ArgValueReq::Prohibited),
-            ("as_copy", ArgValueReq::with_default("")),
-            ("as_clone", ArgValueReq::with_default("")),
-            ("as_ref", ArgValueReq::with_default("")),
-            ("as_mut", ArgValueReq::with_default("_mut")),
-        ]);
-
-        if !global {
-            map.insert("skip", ArgValueReq::Prohibited);
-            map.insert("base_name", ArgValueReq::Optional(ValueClass::str()));
-        }
-
-        attr.check(AttrReq::with(map))?;
-
-        if attr.args.contains_key("all") {
-            if attr.args.contains_key("as_clone") ||
-                attr.args.contains_key("as_ref") ||
-                attr.args.contains_key("as_mut")
-            {
-                return Err(Error::new(
-                    Span::call_site(),
-                    "`all` attribute can't be combined with other",
-                ));
-            }
-            attr.args.remove("all");
-            attr.args.insert("as_clone".to_owned(), ArgValue::from(""));
-            attr.args
-                .insert("as_ref".to_owned(), ArgValue::from("_ref"));
-            attr.args
-                .insert("as_mut".to_owned(), ArgValue::from("_mut"));
-        }
-
-        if attr.args.contains_key("as_clone") && attr.args.contains_key("as_copy") {
-            return Err(Error::new(
-                Span::call_site(),
-                "`as_clone` and `as_copy` attributes can't be present together",
-            ));
-        }
-
-        // If we have to return copy or a clone of value and did not explicitly
-        // specified different prefix for borrowing accessor, we need not to derive it
-        // since we will have a naming conflict
-        if (attr.args.contains_key("as_clone") || attr.args.contains_key("as_copy")) &&
-            attr.args
-                .get("as_ref")
-                .map(|a| {
-                    if let ArgValue::Literal(lit) = a {
-                        lit.to_token_stream().to_string() == "\"\""
-                    } else {
-                        false
-                    }
-                })
-                .unwrap_or_default()
-        {
-            attr.args.remove("as_ref");
-        }
-
-        // If we are not provided with any options, default to deriving borrows
-        if !(attr.args.contains_key("as_clone") ||
-            attr.args.contains_key("as_copy") ||
-            attr.args.contains_key("as_ref") ||
-            attr.args.contains_key("as_mut"))
-        {
-            attr.args.insert("as_ref".to_owned(), ArgValue::from(""));
-        }
-
-        Ok(GetterDerive {
-            prefix: attr
-                .args
-                .get("prefix")
-                .map(|a| a.clone().try_into())
-                .transpose()?
-                .unwrap_or_else(|| LitStr::new("", Span::call_site())),
-            skip: attr.args.get("skip").is_some(),
-            copy: attr.args.contains_key("as_copy"),
-            base: attr
-                .args
-                .get("base_name")
-                .map(|a| a.clone().try_into())
-                .transpose()?,
-            main: attr
-                .args
-                .get("as_copy")
-                .or_else(|| attr.args.get("as_clone"))
-                .map(|a| a.clone().try_into())
-                .transpose()?,
-            as_ref: attr
-                .args
-                .get("as_ref")
-                .map(|a| a.clone().try_into())
-                .transpose()?,
-            as_mut: attr
-                .args
-                .get("as_mut")
-                .map(|a| a.clone().try_into())
-                .transpose()?,
-        })
-    }
+/// The arguments of `#[getter(...)]`. Each method argument holds the suffix
+/// of the method name.
+struct Getter {
+    prefix: Option<String>,
+    vis: Option<Visibility>,
+    skip: bool,
+    base: Option<String>,
+    as_copy: Option<String>,
+    as_clone: Option<String>,
+    as_ref: Option<String>,
+    as_mut: Option<String>,
 }
 
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug)]
-enum GetterMethod {
-    Main { copy: bool },
+#[derive(Copy, Clone)]
+enum Method {
+    Copy,
+    Clone,
     AsRef,
     AsMut,
 }
 
-impl GetterMethod {
-    fn doc_phrase(&self) -> &'static str {
-        match self {
-            GetterMethod::Main { copy: true } => "returning copy of",
-            GetterMethod::Main { copy: false } => "cloning",
-            GetterMethod::AsRef => "borrowing",
-            GetterMethod::AsMut => "returning mutable borrow of",
-        }
-    }
-
-    fn mut_prefix(&self) -> TokenStream2 {
-        match self {
-            GetterMethod::Main { copy: true } => quote! {},
-            GetterMethod::Main { copy: false } => quote! {},
-            GetterMethod::AsRef => quote! {},
-            GetterMethod::AsMut => quote! { mut },
-        }
-    }
-
-    fn ret_prefix(&self) -> TokenStream2 {
-        match self {
-            GetterMethod::Main { copy: true } => quote! {},
-            GetterMethod::Main { copy: false } => quote! {},
-            GetterMethod::AsRef => quote! { & },
-            GetterMethod::AsMut => quote! { &mut },
-        }
-    }
-
-    fn ret_suffix(&self) -> TokenStream2 {
-        match self {
-            GetterMethod::Main { copy: true } => quote! {},
-            GetterMethod::Main { copy: false } => quote! { .clone() },
-            GetterMethod::AsRef => quote! {},
-            GetterMethod::AsMut => quote! {},
-        }
-    }
-}
-
-impl GetterDerive {
-    pub fn all_methods(&self) -> Vec<GetterMethod> {
-        let mut methods = Vec::with_capacity(3);
-        if self.main.is_some() {
-            methods.push(GetterMethod::Main { copy: self.copy });
-        }
-        if self.as_ref.is_some() {
-            methods.push(GetterMethod::AsRef);
-        }
-        if self.as_mut.is_some() {
-            methods.push(GetterMethod::AsMut);
-        }
-        methods
-    }
-
-    pub fn getter_fn_ident(
-        &self,
-        method: GetterMethod,
-        field_name: Option<&Ident>,
-        span: Span,
-    ) -> Result<Ident> {
-        let base_string = self
-            .base
-            .as_ref()
-            .map(LitStr::value)
-            .or_else(|| field_name.map(Ident::to_string))
-            .ok_or_else(|| {
-                Error::new(
-                    span,
-                    "Unnamed fields must be equipped with `#[getter(base_name = \"name\"]` \
-                     attribute",
-                )
-            })?;
-
-        let name_lit = match method {
-            GetterMethod::Main { .. } => &self.main,
-            GetterMethod::AsRef => &self.as_ref,
-            GetterMethod::AsMut => &self.as_mut,
-        }
-        .clone()
-        .expect("Internal inconsistency in getter derivation macro implementation");
-
-        let s = format!("{}{}{}", self.prefix.value(), base_string, name_lit.value());
-
-        Ok(Ident::new(&s, span))
-    }
-
-    pub fn getter_fn_doc(
-        &self,
-        method: GetterMethod,
-        struct_name: &Ident,
-        field_name: Option<&Ident>,
-        field_index: usize,
-        field_doc: Option<&Attribute>,
-    ) -> TokenStream2 {
-        let fn_doc = format!(
-            "Method {} [`{}::{}`] field.\n",
-            method.doc_phrase(),
-            struct_name,
-            field_name
-                .map(Ident::to_string)
-                .unwrap_or_else(|| field_index.to_string())
-        );
-
-        if let Some(field_doc) = field_doc {
-            quote! {
-                #[doc = #fn_doc]
-                #field_doc
-            }
+impl Getter {
+    fn read(attrs: &[Attribute], field: bool) -> Result<Self> {
+        let attr = rules(field).merged(attrs)?;
+        let name = |arg: &str| attr.str(arg).map(LitStr::value);
+        let all = |suffix: &str| attr.has("all").then(|| suffix.to_owned());
+        let as_copy = name("as_copy");
+        let as_clone = name("as_clone").or_else(|| all(""));
+        // The borrowing getter has the plain name, unless the copying or the
+        // cloning one takes it.
+        let plain = as_copy.is_none() && as_clone.is_none();
+        let as_ref = (attr.has("as_ref") || attr.has("all"))
+            .then(|| name("as_ref").unwrap_or_else(|| if plain { "" } else { "_ref" }.to_owned()));
+        let vis = if attr.has("crate") {
+            Some(Visibility::Crate)
+        } else if attr.has("self") {
+            Some(Visibility::SelfMod)
+        } else if attr.has("super") {
+            Some(Visibility::Super)
         } else {
-            quote! {
-                #[doc = #fn_doc]
-            }
+            None
+        };
+        Ok(Self {
+            prefix: name("prefix"),
+            vis,
+            skip: field && attr.has("skip"),
+            base: field.then(|| name("base_name")).flatten(),
+            as_copy,
+            as_clone,
+            as_ref,
+            as_mut: name("as_mut").or_else(|| all("_mut")),
+        })
+    }
+
+    /// Puts the field-level arguments over the type-level ones.
+    ///
+    /// The copying, cloning and borrowing getters form one set: a field which
+    /// names any of them replaces the whole set of the type. `prefix`,
+    /// visibility and `as_mut` are replaced on their own.
+    fn over(self, global: &Self) -> Self {
+        let own = self.as_copy.is_some() || self.as_clone.is_some() || self.as_ref.is_some();
+        let set = |field: Option<String>, global: &Option<String>| {
+            if own { field } else { global.clone() }
+        };
+        Self {
+            prefix: self.prefix.or_else(|| global.prefix.clone()),
+            vis: self.vis.or(global.vis),
+            skip: self.skip,
+            base: self.base,
+            as_copy: set(self.as_copy, &global.as_copy),
+            as_clone: set(self.as_clone, &global.as_clone),
+            as_ref: set(self.as_ref, &global.as_ref),
+            as_mut: self.as_mut.or_else(|| global.as_mut.clone()),
         }
+    }
+
+    /// The methods to derive, each with the suffix of its name. Where no
+    /// copying, cloning or borrowing getter is asked for, the borrowing one
+    /// is derived.
+    fn methods(&self) -> impl Iterator<Item = (Method, &str)> {
+        let none = self.as_copy.is_none() && self.as_clone.is_none() && self.as_ref.is_none();
+        [
+            (Method::Copy, self.as_copy.as_deref()),
+            (Method::Clone, self.as_clone.as_deref()),
+            (Method::AsRef, self.as_ref.as_deref().or(none.then_some(""))),
+            (Method::AsMut, self.as_mut.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(method, suffix)| Some((method, suffix?)))
     }
 }
 
-fn derive_struct_impl(
-    data: DataStruct,
-    struct_name: &Ident,
-    global_param: ParametrizedAttr,
-    impl_generics: ImplGenerics,
-    ty_generics: TypeGenerics,
-    where_clause: Option<&WhereClause>,
-) -> Result<TokenStream2> {
-    let mut methods = Vec::with_capacity(data.fields.len());
-    match data.fields {
-        Fields::Named(ref fields) => {
-            for (index, field) in fields.named.iter().enumerate() {
-                methods.extend(derive_field_methods(field, index, struct_name, &global_param)?)
+/// Makes a method name out of `name`.
+///
+/// The name is emitted as a raw identifier. For an ordinary word that is the
+/// same name, and for a word reserved in any edition it is the only spelling
+/// which compiles.
+fn method_ident(name: &str, span: Span) -> Result<Ident> {
+    let mut ident = syn::parse_str::<Ident>(&format!("r#{name}"))
+        .ok()
+        .filter(|ident| ident.unraw() == name)
+        .ok_or_else(|| Error::new(span, format!("`{name}` cannot be used as a method name")))?;
+    ident.set_span(span);
+    Ok(ident)
+}
+
+pub(crate) fn derive(input: DeriveInput) -> Result<TokenStream2> {
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let struct_name = &input.ident;
+    let global = Getter::read(&input.attrs, false)?;
+
+    let fields = match &input.data {
+        Data::Struct(data) => match &data.fields {
+            Fields::Named(fields) => &fields.named,
+            Fields::Unnamed(_) => {
+                return Err(Error::new(
+                    Span::call_site(),
+                    "Deriving getters is not supported for tuple-bases structs",
+                ));
             }
+            Fields::Unit => {
+                return Err(Error::new(
+                    Span::call_site(),
+                    "Deriving getters is meaningless for unit structs",
+                ));
+            }
+        },
+        Data::Enum(_) => {
+            return Err(Error::new_spanned(&input, "Deriving getters is not supported in enums"));
         }
-        Fields::Unnamed(_) => {
-            return Err(Error::new(
-                Span::call_site(),
-                "Deriving getters is not supported for tuple-bases structs",
-            ));
-        }
-        Fields::Unit => {
-            return Err(Error::new(
-                Span::call_site(),
-                "Deriving getters is meaningless for unit structs",
-            ));
+        Data::Union(_) => {
+            return Err(Error::new_spanned(&input, "Deriving getters is not supported in unions"));
         }
     };
+
+    let methods = fields
+        .iter()
+        .map(|field| field_methods(field, struct_name, &global));
+    let methods = collect_all(methods)?;
 
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #struct_name #ty_generics #where_clause {
-            #( #methods )*
+            #( #( #methods )* )*
         }
     })
 }
 
-fn derive_field_methods(
-    field: &Field,
-    index: usize,
-    struct_name: &Ident,
-    global_param: &ParametrizedAttr,
-) -> Result<Vec<TokenStream2>> {
-    let mut local_param = ParametrizedAttr::with("getter", &field.attrs)?;
-
-    // First, test individual attribute
-    let _ = GetterDerive::try_from(&mut local_param, false)?;
-    // Second, combine global and local together
-    let mut local_args = local_param.args.clone();
-    let mut params = global_param.clone().merged(local_param)?;
-    if local_args
-        .keys()
-        .any(|k| k == "as_copy" || k == "as_clone" || k == "as_ref")
-    {
-        // we have to use local arguments since they do override globals
-        params.args.remove("as_copy");
-        params.args.remove("as_clone");
-        params.args.remove("as_ref");
-        local_args
-            .remove("as_copy")
-            .map(|a| params.args.insert("as_copy".to_owned(), a));
-        local_args
-            .remove("as_clone")
-            .map(|a| params.args.insert("as_clone".to_owned(), a));
-        local_args
-            .remove("as_ref")
-            .map(|a| params.args.insert("as_ref".to_owned(), a));
-    }
-    let getter = GetterDerive::try_from(&mut params, false)?;
-
-    if getter.skip {
+fn field_methods(field: &Field, struct_name: &Ident, global: &Getter) -> Result<Vec<TokenStream2>> {
+    let getter = Getter::read(&field.attrs, true)?.over(global);
+    let Some(field_name) = field.ident.as_ref().filter(|_| !getter.skip) else {
         return Ok(Vec::new());
-    }
+    };
 
-    let field_name = field.ident.as_ref();
+    let span = field.span();
     let ty = &field.ty;
-    let doc = field.attrs.iter().find(|a| a.path.is_ident("doc"));
+    let docs = field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("doc"));
+    let prefix = getter.prefix.as_deref().unwrap_or_default();
+    let plain_name = field_name.unraw();
+    let base = getter
+        .base
+        .clone()
+        .unwrap_or_else(|| plain_name.to_string());
+    let vis = match getter.vis {
+        None => quote!(pub),
+        Some(Visibility::Crate) => quote!(pub(crate)),
+        Some(Visibility::SelfMod) => quote!(pub(self)),
+        Some(Visibility::Super) => quote!(pub(super)),
+    };
 
-    let mut res = Vec::with_capacity(3);
-    for method in getter.all_methods() {
-        let fn_name = getter.getter_fn_ident(method, field_name, field.span())?;
-        let fn_doc = getter.getter_fn_doc(method, struct_name, field_name, index, doc);
-        let ret_prefix = method.ret_prefix();
-        let ret_suffix = method.ret_suffix();
-        let mut_prefix = method.mut_prefix();
+    let methods = getter.methods().map(|(method, suffix)| {
+        let fn_name = method_ident(&format!("{prefix}{base}{suffix}"), span)
+            .map_err(|error| Error::new(field_name.span(), error))?;
+        let (doc, receiver, ret_ty, ret_value) = match method {
+            Method::Copy => (
+                "returning copy of",
+                quote!(&self),
+                quote!(#ty),
+                quote_spanned!(span => self.#field_name),
+            ),
+            Method::Clone => (
+                "cloning",
+                quote!(&self),
+                quote!(#ty),
+                quote_spanned!(span => ::core::clone::Clone::clone(&self.#field_name)),
+            ),
+            Method::AsRef => (
+                "borrowing",
+                quote!(&self),
+                quote!(&#ty),
+                quote_spanned!(span => &self.#field_name),
+            ),
+            Method::AsMut => (
+                "returning mutable borrow of",
+                quote!(&mut self),
+                quote!(&mut #ty),
+                quote_spanned!(span => &mut self.#field_name),
+            ),
+        };
+        let fn_doc = format!("Method {doc} [`{struct_name}::{plain_name}`] field.\n");
+        let docs = docs.clone();
 
-        res.push(quote_spanned! { field.span() =>
-            #fn_doc
+        Ok(quote_spanned! { span =>
+            #[doc = #fn_doc]
+            #( #docs )*
             #[inline]
-            pub fn #fn_name(&#mut_prefix self) -> #ret_prefix #ty {
-                #ret_prefix self.#field_name #ret_suffix
+            #vis fn #fn_name(#receiver) -> #ret_ty {
+                #ret_value
             }
         })
+    });
+    collect_all(methods)
+}
+
+#[cfg(test)]
+mod tests {
+    use proc_macro2::Span;
+    use syn::parse_quote;
+
+    use super::{derive, method_ident};
+
+    #[test]
+    fn copies_every_field_doc_line_to_the_getter() {
+        let output = derive(parse_quote! {
+            struct Item {
+                /// First line.
+                /// Second line.
+                value: u8,
+            }
+        })
+        .expect("getters are derived")
+        .to_string();
+
+        assert!(output.contains("First line."), "first doc line is missing: {output}");
+        assert!(output.contains("Second line."), "second doc line is missing: {output}");
     }
 
-    Ok(res)
+    #[test]
+    fn composes_getter_names_from_unraw_field_names() {
+        let output = derive(parse_quote! {
+            #[getter(prefix = "get_", as_mut)]
+            struct Item {
+                r#type: u8,
+            }
+        })
+        .expect("getters are derived")
+        .to_string();
+
+        assert!(output.contains("fn r#get_type_mut"), "unexpected getter name: {output}");
+        assert!(output.contains("[`Item::type`]"), "unexpected link to the field: {output}");
+    }
+
+    #[test]
+    fn method_names_are_raw_identifiers_or_errors() {
+        for name in ["value", "type", "try", "yield", "gen", "__"] {
+            let ident = method_ident(name, Span::call_site());
+            let ident = ident.map(|ident| ident.to_string());
+            assert_eq!(ident.ok(), Some(format!("r#{name}")));
+        }
+        for name in [
+            "self",
+            "Self",
+            "super",
+            "crate",
+            "_",
+            "",
+            "1st",
+            "r#type",
+            "get-value",
+            "a b",
+            "a(b)",
+            "foo ",
+            "foo/*x*/",
+        ] {
+            let error = method_ident(name, Span::call_site()).expect_err(name);
+            assert_eq!(error.to_string(), format!("`{name}` cannot be used as a method name"));
+        }
+    }
 }

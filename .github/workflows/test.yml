@@ -2,56 +2,59 @@ name: Tests
 
 on:
   push:
-    branches: [ master ]
+    branches:
+      - master
+    tags:
+      - 'v[0-9]+.*'
   pull_request:
-    branches: [ master ]
+    branches:
+      - master
+      - develop
+      - 'v[0-9]+.*'
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   testing:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - ubuntu-26.04
+          - ubuntu-26.04-arm
+          - macos-latest
+          - windows-11-arm
+          - windows-latest
     steps:
-      - uses: actions/checkout@v2
-      - name: Install rust nightly
-        uses: actions-rs/toolchain@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master = v1.82.0
         with:
-            toolchain: nightly
-            override: true
-      - uses: Swatinem/rust-cache@v2
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build & test
-        uses: actions-rs/cargo@v1
-        with:
-          command: test
-          args: --workspace --all-features --no-fail-fast
+        run: cargo test --workspace --all-features --no-fail-fast --locked
+      - name: Test the generated code in a no_std crate
+        run: cargo test --manifest-path test/wasm/Cargo.toml --locked
   wasm-testing:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
-      - name: Install rust nightly
-        uses: actions-rs/toolchain@v1
-        with:
-            toolchain: nightly
-            override: true
-      - uses: Swatinem/rust-cache@v2
-      - uses: jetli/wasm-pack-action@v0.3.0
-      - name: Add wasm32 target
-        run: rustup target add wasm32-unknown-unknown
-      - name: Test in headless Chrome
-        run: wasm-pack test --headless --chrome
-  wasm-dependency:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v2
-      - name: Install rust stable
-        uses: actions-rs/toolchain@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master = v1.82.0
         with:
           toolchain: stable
-          override: true
-      - uses: Swatinem/rust-cache@v2
-      - uses: jetli/wasm-pack-action@v0.3.0
-      - name: Add wasm32 target
-        run: rustup target add wasm32-unknown-unknown
-      - name: Test building dependency
-        run: cd test/wasm && wasm-pack build
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: test/wasm
+      - uses: jetli/wasm-pack-action@0d096b08b4e5a7de8c28de67e11e945404e9eefa # v0.4.0
+      - name: Test the generated code in Node.js
+        run: wasm-pack test --node test/wasm
+      - name: Build a wasm package
+        run: wasm-pack build test/wasm

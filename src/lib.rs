@@ -1,40 +1,39 @@
 // Rust language amplification derive library providing multiple generic trait
 // implementations, type wrappers, derive macros and other language enhancements
 //
+// SPDX-License-Identifier: Apache-2.0
+//
 // Written in 2019-2020 by
 //     Dr. Maxim Orlovsky <orlovsky@pandoracore.com>
 //     Elichai Turkel <elichai.turkel@gmail.com>
 //
-// To the extent possible under law, the author(s) have dedicated all
-// copyright and related and neighboring rights to this software to
-// the public domain worldwide. This software is distributed without
-// any warranty.
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not
+// use this file except in compliance with the License. You may obtain a copy of
+// the License at <http://www.apache.org/licenses/LICENSE-2.0>
 //
-// You should have received a copy of the MIT License
-// along with this software.
-// If not, see <https://opensource.org/licenses/MIT>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+// WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+// License for the specific language governing permissions and limitations under
+// the License.
 
 //! Amplifying Rust language capabilities: multiple generic trait
 //! implementations, type wrappers, derive macros.
 
-#[macro_use]
-extern crate quote;
-#[macro_use]
-extern crate syn;
-extern crate proc_macro;
-
-#[macro_use]
-mod util;
-
 mod as_any;
 mod display;
 mod error;
+mod format;
 mod from;
 mod getters;
+mod util;
 mod wrapper;
 
+#[cfg(test)]
+mod expand;
+
 use proc_macro::TokenStream;
-use syn::DeriveInput;
+use syn::{DeriveInput, parse_macro_input};
 
 /// # Usage
 ///
@@ -110,8 +109,9 @@ use syn::DeriveInput;
 ///     assert_eq!(format!("{}", Point { x: 0, y: 1 }), "(0, 1)");
 ///     assert_eq!(format!("{:#}", Point { x: 0, y: 1 }), "0:1");
 ///    ```
-/// 5. Use of doc comments for descrition representation. In this case doc
-///    comments may also contain formatting like in the case 3:
+/// 5. Use of doc comments for descrition representation (`#[display(doc_comments)]`
+///    or its alias `#[display(docs)]`). In this case doc comments may also
+///    contain formatting like in the case 3:
 ///    ```
 ///     # #[macro_use] extern crate amplify_derive;
 ///     #[macro_use] extern crate amplify;
@@ -165,9 +165,14 @@ use syn::DeriveInput;
 ///     #[display(doc_comments)]
 ///     pub struct NewType(pub String);
 ///    ```
-/// 7. Print the name of enum variant in lowercase/uppercase:
+/// 7. Print the name of enum variant, or of a structure, in
+///    lowercase/uppercase:
 ///    ```
 ///     # #[macro_use] extern crate amplify_derive;
+///     #[derive(Display)]
+///     #[display(lowercase)]
+///     struct Point { x: i32, y: i32 }
+///
 ///     #[derive(Display)]
 ///     #[display(lowercase)]
 ///     enum Message {
@@ -185,6 +190,7 @@ use syn::DeriveInput;
 ///     }
 ///
 ///
+///     assert_eq!(format!("{}", Point { x: 1, y: 2 }), "point { x: 1, y: 2 }");
 ///     assert_eq!(format!("{}", Message::Quit), "quit");
 ///     assert_eq!(format!("{}", Message::Move{ x: 1, y: 2 }),
 ///         "move { x: 1, y: 2 }");
@@ -196,6 +202,45 @@ use syn::DeriveInput;
 ///     assert_eq!(format!("{}", Event::Load(Message::ChangeColor(0, 255, 0))),
 ///         "LOAD(changecolor(0, 255, 0))");
 ///    ```
+/// 8. An attribute on an enum applies to each variant which has no attribute
+///    of its own. A variant without any attribute is displayed as its name:
+///    ```
+///     # #[macro_use] extern crate amplify_derive;
+///     #[derive(Display)]
+///     #[display("<{0}>")]
+///     enum Tagged {
+///         Number(u8),
+///         Text(&'static str),
+///         #[display("nothing")]
+///         Nothing,
+///     }
+///
+///     assert_eq!(format!("{}", Tagged::Number(1)), "<1>");
+///     assert_eq!(format!("{}", Tagged::Text("a")), "<a>");
+///     assert_eq!(format!("{}", Tagged::Nothing), "nothing");
+///    ```
+///
+/// # Format strings
+///
+/// Format strings follow the rules of [`format!`]. A field is referenced by
+/// its position, as `{0}`, or as `{}` for the next field, and a named field
+/// by its name as well; `{type}` stands for the field `r#type`. A field may
+/// also give the width or the precision of another one, as in
+/// `{value:>width$}`. A name which is not a field is looked up where the type
+/// is defined, which lets a format string print a constant.
+///
+/// A field with `#[display(separator = "...")]` is a collection of strings,
+/// which are joined with the separator.
+///
+/// When the type of a field depends on a type parameter, the implementation
+/// requires the formatting trait which the placeholder of the field uses:
+/// `#[display("{0:?}")] struct Wrapper<T>(T);` is displayed for every
+/// `T: Debug`. `#[display(Debug)]` requires `Debug` of the type in the same
+/// way.
+///
+/// The fields of a union can't be read, so a union is displayed through a
+/// function, a formatting trait, or a format string without fields.
+///
 /// # Example
 ///
 /// Advanced use with enums:
@@ -208,7 +253,7 @@ use syn::DeriveInput;
 ///     #[display("OtherName")]
 ///     Other,
 ///
-///     /// Document comment working as display string
+///     /// Doc comments are displayed only with `#[display(doc_comments)]`
 ///     Commented,
 ///
 ///     Named {
@@ -234,6 +279,7 @@ use syn::DeriveInput;
 ///
 /// assert_eq!(format!("{}", Test::Some), "Some");
 /// assert_eq!(format!("{}", Test::Other), "OtherName");
+/// assert_eq!(format!("{}", Test::Commented), "Commented");
 /// assert_eq!(format!("{}", Test::Named { x: 1 }), "Named { .. }");
 /// assert_eq!(format!("{}", Test::Unnamed(5)), "Unnamed(..)");
 /// assert_eq!(format!("{}", Test::NamedCustom { x: 8 }), "Custom8");
@@ -252,7 +298,12 @@ use syn::DeriveInput;
 /// #[display(inner)] // `inner` is synonym to "{0}"
 /// struct Tuple2(u8);
 ///
-/// assert_eq!(format!("{}", Tuple(5)), format!("{}", Tuple2(5)))
+/// #[derive(Clone, Copy, Debug, Display)]
+/// #[display("{}:{}")] // empty placeholders are numbered in order
+/// struct Pair(u8, u8);
+///
+/// assert_eq!(format!("{}", Tuple(5)), format!("{}", Tuple2(5)));
+/// assert_eq!(format!("{}", Pair(1, 2)), "1:2");
 /// ```
 ///
 /// Using inner enum variant representation, defaulting to the variant name
@@ -290,6 +341,12 @@ pub fn derive_display(input: TokenStream) -> TokenStream {
 /// doc comments for generating error descriptions; with `#[derive(From)]` it
 /// may automatically implement transofrations from other error types.
 ///
+/// The macro implements [`core::error::Error`] and `From<Error> for String`.
+/// It works in `no_std` crates that have the `alloc` crate available. When
+/// derived on a generic type, `Debug` and `Display` bounds are added
+/// automatically. Note that [`core::error::Error::source`] is not generated
+/// automatically.
+///
 /// # Example
 ///
 /// ```
@@ -320,6 +377,33 @@ pub fn derive_error(input: TokenStream) -> TokenStream {
 /// Implements [`From`] trait for the whole entity and/or its separate fields.
 /// Works well with `#[derive(Error)]` and, in many cases may require
 /// [`Default`] implementation (for details, pls see Examples below)
+///
+/// A conversion is asked for with the `#[from]` attribute:
+/// - `#[from]` on a field converts from the type of the field, and
+///   `#[from(Type)]` from the given type, which must implement `Into` for the
+///   type of the field;
+/// - `#[from(Type)]` on a structure, a single-field union or a variant
+///   converts from the given type. The value goes into the only field, or into
+///   the first field of a tuple; a unit, or an entity with several named
+///   fields, ignores it. Multi-field unions must place `#[from]` on the target
+///   field instead. With a single field the type may be left out, as in
+///   `#[from]`;
+/// - a structure or a union with a single field converts from the type of that
+///   field without any attribute.
+///
+/// The fields which do not take the value are filled with their defaults. A
+/// structure with named fields takes them from its own [`Default`]
+/// implementation, and everything else from the `Default` of each field.
+/// Because a type-level or variant-level `#[from(Type)]` on an entity with
+/// multiple named fields discards the converted value and uses defaults,
+/// prefer field-level `#[from]` whenever a specific field should receive the
+/// value (especially if fields may be added later).
+///
+/// # Errors
+///
+/// The macro errors when there is nothing to convert from, when two
+/// conversions are from the same type, and when `#[from]` is put on an enum
+/// instead of its variants.
 ///
 /// # Examples
 ///
@@ -362,14 +446,14 @@ pub fn derive_error(input: TokenStream) -> TokenStream {
 ///     },
 /// }
 ///
+/// // A structure with a single field converts from the type of that field
+/// // without any attribute
 /// #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug, From)]
-/// pub struct Wrapper(u32, i16);
+/// pub struct Wrapper(u32);
 /// ```
 ///
-/// If you use rust nightly and `#![feature(never_type)]` for [`!`], you can
-/// even do the following:
-/// ```ignore
-/// #![feature(never_type)]
+/// The never type can also be used as an input type:
+/// ```
 ///
 /// #[macro_use]
 /// extern crate amplify_derive;
@@ -396,7 +480,9 @@ pub fn derive_from(input: TokenStream) -> TokenStream {
 /// generic "thick" pointer `&dyn Any` (see [`::core::any::Any`]), that can be
 /// later converted back to the original type with a graceful failing for all
 /// other conversions. `AsAny` derive macro allows to implement this trait for
-/// arbitrary time without much hussle:
+/// arbitrary types without much hassle. Generic types automatically receive a
+/// `Self: 'static` bound, and `#[amplify_crate(path)]` can override the path
+/// to the `amplify` crate (defaults to `::amplify`).
 ///
 /// # Example
 ///
@@ -433,7 +519,7 @@ pub fn derive_from(input: TokenStream) -> TokenStream {
 /// let p = point_ptr.downcast_ref::<Point>().unwrap();
 /// assert_eq!(p.x, 1)
 /// ```
-#[proc_macro_derive(AsAny)]
+#[proc_macro_derive(AsAny, attributes(amplify_crate))]
 pub fn derive_as_any(input: TokenStream) -> TokenStream {
     let derive_input = parse_macro_input!(input as DeriveInput);
     as_any::inner(derive_input)
@@ -469,25 +555,53 @@ pub fn derive_as_any(input: TokenStream) -> TokenStream {
 ///   suffixed with `_ref`; otherwise the base name is used (see below)
 /// - `as_mut`: derives method returning mutable reference. Method name is
 ///   suffixed with `_mut`
-/// - `all`: equivalent to `as_clone, as_ref, as_mut`
+/// - `all`: equivalent to `as_clone, as_ref, as_mut`; can't be combined with
+///   any of the other four
+///
+/// Each of these arguments, except `all`, may be given a string value which
+/// replaces the suffix of the method name, like in `as_mut = "_mutable"`.
+///
+/// `as_copy`, `as_clone` and `as_ref` make one set. A field which names any of
+/// them gets exactly the ones it names. A field which names none of them gets
+/// the ones named at the type level, and `as_ref` when the type names none
+/// either. `as_mut` stands apart from that set: a field gets the method
+/// whenever the field or the type asks for it.
 ///
 /// **Can be used**: at type and field level
 ///
 /// **Defaults to**: `as_ref`
 ///
+/// ### Visibility arguments
+/// By default, every generated getter has `pub` visibility—even when the
+/// underlying struct field is private or module-restricted. To restrict getter
+/// visibility (preserving encapsulation on `pub` structs), pass one of:
+/// - `#[getter(crate)]`: generates `pub(crate) fn`
+/// - `#[getter(self)]`: generates `pub(self) fn`
+/// - `#[getter(super)]`: generates `pub(super) fn`
+///
+/// These flags are mutually exclusive within an attribute level; a field-level
+/// visibility flag overrides a type-level one. Use `#[getter(skip)]` on fields
+/// that must have no accessor at all.
+///
+/// **Can be used**: at type and field level
+///
+/// **Defaults to**: `pub`
+///
 /// ### `#[getter(skip)]`
 /// Skips derivation of a all gettter methods for this field
 ///
 /// ### `#[getter(prefix = "...")]`
-/// Defines prefix added to all derived getter method names.
+/// Defines prefix added to all derived getter method names. A bare
+/// `#[getter(prefix)]` sets an empty prefix (`""`), which on a field clears a
+/// type-level prefix.
 ///
 /// **Defaults to**: none (no prefix added)
 ///
-/// **Can be used**: at type level
+/// **Can be used**: at type and field level
 ///
 /// ### `#[getter(base_name = "...")]`
-/// Defines base name for the getter method. Base name is prefixed with prefix
-/// from a type-level getter `prefix` attribute (if the one is specified) and
+/// Defines base name for the getter method. Base name is prefixed with the
+/// effective `prefix` (field-level if specified, otherwise type-level) and
 /// suffix, which is method-specific (see `methods` argument description above).
 ///
 /// **Defaults to**: field name
@@ -503,7 +617,13 @@ pub fn derive_as_any(input: TokenStream) -> TokenStream {
 /// structs) is not supported (since it's meaningless), and results in a error.
 ///
 /// Additionally to these two cases, macro errors on argument inconsistencies,
-/// as described in the argument-specific sections.
+/// as described in the argument-specific sections: on unknown or repeated
+/// arguments, on `skip` and `base_name` at the type level, and on values which
+/// are not string literals.
+///
+/// A getter name which can't be a method name, like `self`, is an error as
+/// well. A name which is a reserved word is fine: the getter for a field
+/// named `r#type` is called as `value.r#type()`.
 ///
 /// # Examples
 ///
@@ -545,6 +665,9 @@ pub fn derive_as_any(input: TokenStream) -> TokenStream {
 /// let mut other = Other::default();
 /// assert_eq!(other.vec(), &Vec::<u8>::default());
 /// assert_eq!(other.defaults(), String::from(""));
+/// // Fields without arguments of their own use the struct-level `as_copy`
+/// let flag: bool = other.flag();
+/// let field: u8 = other.field();
 /// ```
 ///
 /// Advanced use: please pay attention that `as_mut` on a struct level is not
@@ -583,10 +706,12 @@ pub fn derive_as_any(input: TokenStream) -> TokenStream {
 /// // method does not exist: assert_eq!(one.get_field(), u8::default());
 /// ```
 ///
-/// this will end up in the following generated code:
+/// this will end up in the following generated code. The method names are
+/// raw identifiers, which lets a getter have a reserved word for its name:
 /// ```
 /// # struct One {
 /// #    vec: Vec<u8>,
+/// #    defaults: String,
 /// #    pub flag: bool,
 /// #    pub(self) field: u8,
 /// # }
@@ -595,25 +720,33 @@ pub fn derive_as_any(input: TokenStream) -> TokenStream {
 ///     #[doc = "Method cloning [`One::vec`] field.\n"]
 ///     #[doc = " Contains byte representation of the data"]
 ///     #[inline]
-///     pub fn get_bytes(&self) -> Vec<u8> { self.vec.clone() }
+///     pub fn r#get_bytes(&self) -> Vec<u8> { ::core::clone::Clone::clone(&self.vec) }
 ///
 ///     #[doc = "Method borrowing [`One::vec`] field.\n"]
 ///     #[doc = " Contains byte representation of the data"]
 ///     #[inline]
-///     pub fn get_bytes_ref(&self) -> &Vec<u8> { &self.vec }
+///     pub fn r#get_bytes_ref(&self) -> &Vec<u8> { &self.vec }
 ///
 ///     #[doc = "Method returning mutable borrow of [`One::vec`] field.\n"]
 ///     #[doc = " Contains byte representation of the data"]
 ///     #[inline]
-///     pub fn get_bytes_mut(&mut self) -> &mut Vec<u8> { &mut self.vec }
+///     pub fn r#get_bytes_mut(&mut self) -> &mut Vec<u8> { &mut self.vec }
+///
+///     #[doc = "Method borrowing [`One::defaults`] field.\n"]
+///     #[inline]
+///     pub fn r#get_defaults(&self) -> &String { &self.defaults }
+///
+///     #[doc = "Method returning mutable borrow of [`One::defaults`] field.\n"]
+///     #[inline]
+///     pub fn r#get_defaults_mut(&mut self) -> &mut String { &mut self.defaults }
 ///
 ///     #[doc = "Method returning copy of [`One::flag`] field.\n"]
 ///     #[inline]
-///     pub fn get_flag(&self) -> bool { self.flag }
+///     pub fn r#get_flag(&self) -> bool { self.flag }
 ///
 ///     #[doc = "Method returning mutable borrow of [`One::flag`] field.\n"]
 ///     #[inline]
-///     pub fn get_flag_mut(&mut self) -> &mut bool { &mut self.flag }
+///     pub fn r#get_flag_mut(&mut self) -> &mut bool { &mut self.flag }
 /// }
 /// ```
 #[proc_macro_derive(Getters, attributes(getter))]
@@ -626,31 +759,38 @@ pub fn derive_getters(input: TokenStream) -> TokenStream {
 
 /// Creates rust new type wrapping existing type. Can be used in structures
 /// containing multiple named or unnamed fields; in this case the field you'd
-/// like to wrap should be marked with `#[wrap]` attribute; otherwise the first
-/// field is assumed to be the wrapped one.
+/// like to wrap must be marked with `#[wrap]` attribute.
 ///
 /// NB: You have to use `derive(From)` in order foe Wrapper to work properly.
-/// Also, in case of multiple fields, each non-wrapped field type must implement
-/// `Default` trait.
+/// Also, in case of multiple fields, the wrapped one must be marked with
+/// `#[from]` as well, and the other fields are filled with their defaults in
+/// the way `derive(From)` describes.
+/// A conversion from the wrapper into its inner type is omitted when the inner
+/// type is a type parameter, also behind `&`, `&mut`, `Box` or `Pin`, as that
+/// implementation would violate Rust's orphan rules.
 ///
 /// Supports automatic implementation of the following traits:
 /// * `amplify::Wrapper`
 /// * [`AsRef`]
 /// * [`core::borrow::Borrow`]
-/// You may skip `AsRef` and `Borrow` implementations with `#[wrapper(NoRefs)]`.
+///   You may skip `AsRef` and `Borrow` implementations with `#[wrapper(NoRefs)]`,
+///   and keep one of the two by naming it, as in `#[wrapper(NoRefs, AsRef)]`.
 ///
 /// You can implement additional derives, it they are implemented for the
-/// wrapped type, using `#[wrapper()]` proc macro:
+/// wrapped type, using `#[wrapper()]` proc macro. A trait is derived once,
+/// however often it is named, by itself or through a shortcut. When the
+/// wrapped type is generic, a trait is derived for the wrappers of those types
+/// which implement the trait. The traits are:
 /// 1. Reference access to the inner type:
 ///    * `Deref` for implementing [`core::ops::Deref`]
 ///    * `AsSlice` for implementing [`AsRef`]`<[u8]>`
 ///    * `BorrowSlice` for implementing
-///      [`core::borrow::Borrow`]`<[Self::Inner]>`
+///      [`core::borrow::Borrow`]`<[u8]>`
 /// 2. Formatting:
 ///    * `FromStr` for implementing [`core::str::FromStr`]
 ///    * `Debug` for implementing [`core::fmt::Debug`]
 ///    * `Display` for implementing [`core::fmt::Display`]
-///    * `FromHex` for implementing [`amplify::hex::FromHex`]
+///    * `FromHex` for implementing `amplify::hex::FromHex`
 ///    * `LowerHex` for implementing [`core::fmt::LowerHex`]
 ///    * `UpperHex` for implementing [`core::fmt::UpperHex`]
 ///    * `LowerExp` for implementing [`core::fmt::LowerExp`]
@@ -669,7 +809,7 @@ pub fn derive_getters(input: TokenStream) -> TokenStream {
 ///    * `IndexToInclusive` for implementing
 ///      [`core::ops::Index`]`<`[`core::ops::RangeToInclusive`]`<usize>>`
 ///    * `IndexFull` for implementing
-///      [`core::ops::Index`]`<`[`core::ops::RangeFrom`]`<usize>>`
+///      [`core::ops::Index`]`<`[`core::ops::RangeFull`]`>`
 /// 4. Arithmetic operations:
 ///    * `Neg` for implementing [`core::ops::Neg`]
 ///    * `Add` for implementing [`core::ops::Add`]
@@ -702,7 +842,20 @@ pub fn derive_getters(input: TokenStream) -> TokenStream {
 ///
 /// Other traits, such as [`PartialEq`], [`Eq`], [`PartialOrd`], [`Ord`],
 /// [`Hash`] can be implemented using standard `#[derive]` attribute in the
-/// same manner as [`Default`], [`Debug`] and [`From`]
+/// same manner as [`Default`], [`Debug`] and [`From`].
+///
+/// On multi-field wrappers, note two invariants:
+/// - `#[derive(Wrapper)]` implements [`core::borrow::Borrow`]`<Inner>` over
+///   only the wrapped field unless `NoRefs` is specified. If non-zero-sized
+///   auxiliary fields participate in derived `Eq`, `Ord`, or `Hash`, `Borrow`
+///   would disagree with them; either pass `#[wrapper(NoRefs, AsRef)]` or
+///   implement equality, ordering, and hashing over the wrapped field alone.
+/// - Binary operators (`Add`, `BitAnd`, etc.) compute the wrapped field from
+///   `self` and `rhs` and copy the remaining fields from `self` (`..self`),
+///   discarding `rhs`'s auxiliary fields.
+///
+/// Use `#[amplify_crate(path)]` to customize the path to the `amplify` crate
+/// (defaults to `::amplify`).
 ///
 /// # Example
 ///
@@ -760,22 +913,24 @@ pub fn derive_wrapper(input: TokenStream) -> TokenStream {
 
 /// Derives [`WrapperMut`] and allows deriving other traits accessing the
 /// wrapped type which require mutable access to the inner type. Requires that
-/// the type already implements `amplify::Wrapper`.
+/// the type already implements `amplify::Wrapper`. Use `#[amplify_crate(path)]`
+/// to customize the path to the `amplify` crate (defaults to `::amplify`).
 ///
 /// Supports automatic implementation of the following traits:
 /// * `amplify::WrapperMut`
 /// * [`AsMut`]
 /// * [`core::borrow::BorrowMut`]
-/// You may skip `AsMut` and `BorrowMut` implementations with
-/// `#[wrapper_mut(NoRefs)]`.
+///   You may skip `AsMut` and `BorrowMut` implementations with
+///   `#[wrapper_mut(NoRefs)]`, and keep one of the two by naming it, as in
+///   `#[wrapper_mut(NoRefs, AsMut)]`.
 ///
-/// You can implement additional derives, it they are implemented for the
-/// wrapped type, using `#[wrapper()]` proc macro:
+/// You can implement additional derives, if they are implemented for the
+/// wrapped type, using `#[wrapper_mut()]` proc macro:
 /// 1. Reference access to the inner type:
 ///    * `DerefMut` for implementing [`core::ops::DerefMut`]
 ///    * `AsSliceMut` for implementing [`AsMut`]`<[u8]>`
 ///    * `BorrowSliceMut` for implementing
-///      [`core::borrow::BorrowMut`]`<[Self::Inner]>`
+///      [`core::borrow::BorrowMut`]`<[u8]>`
 /// 2. Indexed access to the inner type:
 ///    * `IndexMut` for implementing [`core::ops::IndexMut`]`<usize>`
 ///    * `IndexRangeMut` for implementing
@@ -789,7 +944,7 @@ pub fn derive_wrapper(input: TokenStream) -> TokenStream {
 ///    * `IndexToInclusiveMut` for implementing
 ///      [`core::ops::IndexMut`]`<`[`core::ops::RangeToInclusive`]`<usize>>`
 ///    * `IndexFullMut` for implementing
-///      [`core::ops::IndexMut`]`<`[`core::ops::RangeFrom`]`<usize>>`
+///      [`core::ops::IndexMut`]`<`[`core::ops::RangeFull`]`>`
 /// 3. Arithmetic operations:
 ///    * `AddAssign` for implementing [`core::ops::AddAssign`]
 ///    * `SubAssign` for implementing [`core::ops::SubAssign`]
@@ -804,14 +959,14 @@ pub fn derive_wrapper(input: TokenStream) -> TokenStream {
 ///    * `ShrAssign` for implementing [`core::ops::ShrAssign`]
 ///
 /// There are shortcuts for derivations:
-/// * `#[wrapper(RangeMut)]` will derive all index traits working with ranges
+/// * `#[wrapper_mut(RangeMut)]` will derive all index traits working with ranges
 ///   (`IndexRangeMut`, `IndexToMut`, `IndexFromMut`, `IndexInclusiveMut`,
 ///   `IndexToInclusiveMut`, `IndexFullMut`);
-/// * `#[wrapper(MathAssign)]` will derive all arithmetic operations
+/// * `#[wrapper_mut(MathAssign)]` will derive all arithmetic operations
 ///   (`AddAssign`, `SubAssign`, `MulAssign`, `DivAssign`, `RemAssign`);
-/// * `#[wrapper(BoolAssign)]` will derive all boolean operations
+/// * `#[wrapper_mut(BoolAssign)]` will derive all boolean operations
 ///   (`BitAndAssign`, `BitOrAssign`, `BitXorAssign`);
-/// * `#[wrapper(BitAssign)]` will derive all boolean operations *and bit
+/// * `#[wrapper_mut(BitAssign)]` will derive all boolean operations *and bit
 ///   shifts* (`BitAndAssign`, `BitOrAssign`, `BitXorAssign`, `ShlAssign`,
 ///   `ShrAssign`);
 ///
