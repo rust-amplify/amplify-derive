@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "amplify_derive"
-version = "5.0.0"
+version = "5.0.0-beta.1"
 dependencies = [
  "amplify_syn",
  "proc-macro2",
@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "amplify_syn"
-version = "3.0.0"
+version = "3.0.0-beta.1"
 dependencies = [
  "proc-macro2",
  "quote",
