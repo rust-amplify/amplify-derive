@@ -2,9 +2,23 @@ name: Build
 
 on:
   push:
-    branches: [ master ]
+    branches:
+      - master
+    tags:
+      - 'v[0-9]+.*'
   pull_request:
-    branches: [ master ]
+    branches:
+      - master
+      - develop
+      - 'v[0-9]+.*'
+
+permissions:
+  contents: read
+
+# Cancel superseded pull-request runs so rebases do not hold runner slots.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -13,20 +27,17 @@ jobs:
   toolchains:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        toolchain: [ nightly, beta, stable, 1.66.0 ]
+        toolchain: [ nightly, beta, stable, 1.100.0 ]
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
-      - uses: actions/checkout@v2
-      - name: Install rust ${{matrix.toolchain}}
-        uses: actions-rs/toolchain@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust ${{ matrix.toolchain }}
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master = v1.82.0
         with:
-          toolchain: ${{matrix.toolchain}}
-          override: true
-      - uses: Swatinem/rust-cache@v2
+          toolchain: ${{ matrix.toolchain }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: All features
-        uses: actions-rs/cargo@v1
-        env:
-          RUSTFLAGS: "--cfg bench"
-        with:
-          command: check
-          args: --workspace --all-targets --all-features
+        run: cargo +${{ matrix.toolchain }} check --workspace --all-targets --all-features --locked

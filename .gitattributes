@@ -1,0 +1,3 @@
+* text=auto eol=lf
+tests/ui/*.stderr linguist-generated=true
+tests/expand/*.expanded.rs linguist-generated=true

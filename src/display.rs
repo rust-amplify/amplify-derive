@@ -1,852 +1,398 @@
 // Rust language amplification derive library providing multiple generic trait
 // implementations, type wrappers, derive macros and other language enhancements
 //
+// SPDX-License-Identifier: Apache-2.0
+//
 // Written in 2019-2020 by
 //     Dr. Maxim Orlovsky <orlovsky@pandoracore.com>
 //     Elichai Turkel <elichai.turkel@gmail.com>
 //
-// To the extent possible under law, the author(s) have dedicated all
-// copyright and related and neighboring rights to this software to
-// the public domain worldwide. This software is distributed without
-// any warranty.
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not
+// use this file except in compliance with the License. You may obtain a copy of
+// the License at <http://www.apache.org/licenses/LICENSE-2.0>
 //
-// You should have received a copy of the MIT License
-// along with this software.
-// If not, see <https://opensource.org/licenses/MIT>.
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+// WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+// License for the specific language governing permissions and limitations under
+// the License.
 
+use amplify_syn::{ArgValueReq, AttrReq, ListReq, ValueClass, collect_all};
 use proc_macro2::{Span, TokenStream as TokenStream2};
+use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Data, DataEnum, DataStruct, DataUnion, DeriveInput, Error, Fields, Ident, Index,
-    Lit, LitStr, Meta, MetaNameValue, NestedMeta, Path, Result,
+    Attribute, Data, DeriveInput, Error, Expr, ExprLit, Field, Fields, Ident, Lit, LitStr, Meta,
+    Path, Result, Type, parse_quote,
 };
+
+use crate::format::{ArgRef, Format, scan_with_prefix};
+use crate::util::Bounds;
 
 const NAME: &str = "display";
 const EXAMPLE: &str = r#"#[display("format {} string" | Trait | Type::function)]"#;
-const FIELD_EXAMPLE: &str = r#"#[display(separator = "...")]"#;
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-enum FormattingTrait {
-    Debug,
-    Octal,
-    Binary,
-    Pointer,
-    LowerHex,
-    UpperHex,
-    LowerExp,
-    UpperExp,
+/// The traits of `core::fmt` a type can be displayed through.
+const TRAITS: [&str; 8] =
+    ["Debug", "Octal", "Binary", "Pointer", "LowerHex", "UpperHex", "LowerExp", "UpperExp"];
+
+/// The content of `#[display(...)]` on a type or a variant: a format string,
+/// which may come with an alternative one, or the name of a formatting
+/// trait, of a function or of a built-in technique.
+fn rules() -> AttrReq {
+    AttrReq::new(NAME)
+        .unnamed(ListReq::one(ValueClass::Str).or(ValueClass::Path))
+        .name_value(ValueClass::Str)
+        .arg("alt", ArgValueReq::required(ValueClass::Str))
 }
 
-impl FormattingTrait {
-    pub fn from_path(path: &Path, span: Span) -> Result<Option<Self>> {
-        path.segments.first().map_or(
-            Err(attr_err!(span, NAME, "must contain at least one identifier", EXAMPLE)),
-            |segment| {
-                Ok(match segment.ident.to_string().as_str() {
-                    "Debug" => Some(FormattingTrait::Debug),
-                    "Octal" => Some(FormattingTrait::Octal),
-                    "Binary" => Some(FormattingTrait::Binary),
-                    "Pointer" => Some(FormattingTrait::Pointer),
-                    "LowerHex" => Some(FormattingTrait::LowerHex),
-                    "UpperHex" => Some(FormattingTrait::UpperHex),
-                    "LowerExp" => Some(FormattingTrait::LowerExp),
-                    "UpperExp" => Some(FormattingTrait::UpperExp),
-                    _ => None,
-                })
-            },
-        )
-    }
-
-    pub fn to_fmt(self, alt: bool) -> TokenStream2 {
-        let mut fmt = match self {
-            FormattingTrait::Debug => "{:?}",
-            FormattingTrait::Octal => "{:o}",
-            FormattingTrait::Binary => "{:b}",
-            FormattingTrait::Pointer => "{:p}",
-            FormattingTrait::LowerHex => "{:x}",
-            FormattingTrait::UpperHex => "{:X}",
-            FormattingTrait::LowerExp => "{:e}",
-            FormattingTrait::UpperExp => "{:E}",
-        }
-        .to_owned();
-        if alt {
-            fmt = fmt.replace(':', ":#");
-        }
-        quote! { #fmt }
-    }
-
-    pub fn into_token_stream2(self, span: Span) -> TokenStream2 {
-        match self {
-            FormattingTrait::Debug => quote_spanned! { span =>
-                ::core::fmt::Debug::fmt(&self, f)
-            },
-            FormattingTrait::Octal => quote_spanned! { span =>
-                ::core::fmt::Octal::fmt(&self, f)
-            },
-            FormattingTrait::Binary => quote_spanned! { span =>
-                ::core::fmt::Binary::fmt(&self, f)
-            },
-            FormattingTrait::Pointer => quote_spanned! { span =>
-                ::core::fmt::Pointer::fmt(&self, f)
-            },
-            FormattingTrait::LowerHex => quote_spanned! { span =>
-                ::core::fmt::LowerHex::fmt(&self, f)
-            },
-            FormattingTrait::UpperHex => quote_spanned! { span =>
-                ::core::fmt::UpperHex::fmt(&self, f)
-            },
-            FormattingTrait::LowerExp => quote_spanned! { span =>
-                ::core::fmt::LowerExp::fmt(&self, f)
-            },
-            FormattingTrait::UpperExp => quote_spanned! { span =>
-                ::core::fmt::UpperExp::fmt(&self, f)
-            },
-        }
-    }
+/// The content of `#[display(...)]` on a field.
+fn field_rules() -> AttrReq {
+    AttrReq::new(NAME).mandatory("separator", ArgValueReq::required(ValueClass::Str))
 }
 
-#[derive(Clone)]
+/// How a type or a variant is displayed.
 enum Technique {
-    FromTrait(FormattingTrait),
-    FromMethod(Path),
-    WithFormat(LitStr, Option<LitStr>),
-    DocComments(String),
+    /// Through another formatting trait of the type, as `#[display(Debug)]`.
+    Trait(Ident),
+    /// Through a function which takes the value by reference.
+    Function(Path),
+    /// With a format string, and with another one for `{:#}`.
+    Format(LitStr, Option<LitStr>),
+    /// With the doc comments as the format string.
+    DocComments,
+    /// As the only field.
     Inner,
-    Lowercase(String),
-    Uppercase(String),
+    /// As the name in lower case, followed by the fields.
+    Lowercase,
+    /// As the name in upper case, followed by the fields.
+    Uppercase,
 }
 
 impl Technique {
-    pub fn from_attrs<'a>(
-        attrs: impl IntoIterator<Item = &'a Attribute> + Clone,
-        span: Span,
-    ) -> Result<Option<Self>> {
-        let mut res = match attrs
-            .clone()
-            .into_iter()
-            .find(|attr| attr.path.is_ident(NAME))
-            .map(|attr| attr.parse_meta())
-            .map_or(Ok(None), |r| r.map(Some))?
+    fn read(attrs: &[Attribute]) -> Result<Option<Self>> {
+        let Some(attr) = rules().single(attrs)? else {
+            return Ok(None);
+        };
+        let Some(first) = attr.unnamed().first() else {
+            return Ok(None);
+        };
+        if let Some(format) = first.as_str() {
+            return Ok(Some(Self::Format(format.clone(), attr.str("alt").cloned())));
+        }
+        let Some(path) = first.as_path().filter(|_| !attr.has("alt")) else {
+            return Err(attr
+                .error_at("alt", "alternative formatting can be given only with a format string"));
+        };
+        Ok(Some(match path.get_ident() {
+            Some(name) if name == "doc_comments" || name == "docs" => Self::DocComments,
+            Some(name) if name == "inner" => Self::Inner,
+            Some(name) if name == "lowercase" => Self::Lowercase,
+            Some(name) if name == "uppercase" => Self::Uppercase,
+            Some(name) if TRAITS.iter().any(|known| name == known) => Self::Trait(name.clone()),
+            _ => Self::Function(path.clone()),
+        }))
+    }
+}
+
+/// What one `write!` displays: a structure, a variant or a union.
+///
+/// The fields of a union can't be read, so a union comes without fields.
+struct Item<'a> {
+    name: String,
+    fields: &'a Fields,
+    /// Prefix used when rewriting positional placeholders so they never
+    /// collide with named fields starting with `_`.
+    prefix: String,
+    /// The separator which joins the items of each field, if it has one.
+    separators: Vec<Option<LitStr>>,
+    attrs: &'a [Attribute],
+    span: Span,
+}
+
+impl<'a> Item<'a> {
+    fn new(name: &Ident, fields: &'a Fields, attrs: &'a [Attribute], span: Span) -> Result<Self> {
+        let separator = |field: &Field| {
+            let attr = field_rules().single(&field.attrs)?;
+            Ok(attr.and_then(|attr| attr.str("separator").cloned()))
+        };
+        let mut prefix = String::from("_");
+        while fields
+            .iter()
+            .filter_map(|field| field.ident.as_ref())
+            .any(|ident| ident.unraw().to_string().starts_with(&prefix))
         {
-            Some(Meta::List(list)) => {
-                if list.nested.len() > 2 {
-                    return Err(attr_err!(span, "too many arguments"));
-                }
-                let mut iter = list.nested.iter();
-                let mut res = match iter.next() {
-                    Some(NestedMeta::Lit(Lit::Str(format))) => {
-                        Some(Technique::WithFormat(format.clone(), None))
-                    }
-                    Some(NestedMeta::Meta(Meta::Path(path)))
-                        if path.is_ident("doc_comments") || path.is_ident("docs") =>
-                    {
-                        Some(Technique::DocComments(String::new()))
-                    }
-                    Some(NestedMeta::Meta(Meta::Path(path))) if path.is_ident("inner") => {
-                        Some(Technique::Inner)
-                    }
-                    Some(NestedMeta::Meta(Meta::Path(path))) if path.is_ident("lowercase") => {
-                        Some(Technique::Lowercase(String::new()))
-                    }
-                    Some(NestedMeta::Meta(Meta::Path(path))) if path.is_ident("uppercase") => {
-                        Some(Technique::Uppercase(String::new()))
-                    }
-                    Some(NestedMeta::Meta(Meta::Path(path))) => Some(
-                        FormattingTrait::from_path(path, list.span())?
-                            .map_or(Technique::FromMethod(path.clone()), Technique::FromTrait),
-                    ),
-                    Some(_) => return Err(attr_err!(span, "argument must be a string literal")),
-                    None => return Err(attr_err!(span, "argument is required")),
-                };
-                res = match iter.next() {
-                    Some(NestedMeta::Meta(Meta::NameValue(MetaNameValue {
-                        path,
-                        lit: Lit::Str(alt),
-                        ..
-                    }))) if Some("alt".to_string()) == path.get_ident().map(Ident::to_string) => {
-                        if iter.count() > 0 {
-                            return Err(attr_err!(span, "excessive arguments"));
-                        }
-                        match res {
-                            Some(Technique::WithFormat(fmt, _)) => {
-                                Some(Technique::WithFormat(fmt, Some(alt.clone())))
-                            }
-                            _ => {
-                                return Err(attr_err!(
-                                    span,
-                                    "alternative formatting can be given only if the first \
-                                     argument is a format string"
-                                ));
-                            }
-                        }
-                    }
-                    None => res,
-                    _ => return Err(attr_err!(span, "unrecognizable second argument")),
-                };
-                res
+            prefix.push('_');
+        }
+        Ok(Self {
+            name: name.unraw().to_string(),
+            fields,
+            prefix,
+            separators: collect_all(fields.iter().map(separator))?,
+            attrs,
+            span,
+        })
+    }
+
+    /// Generates the code which displays the item.
+    ///
+    /// Returns the fields which the code uses, as the content of a pattern
+    /// which binds them, and the code.
+    fn display(
+        &self,
+        technique: Option<&Technique>,
+        bounds: &mut Bounds<'_>,
+    ) -> Result<(TokenStream2, TokenStream2)> {
+        let Self { fields, span, .. } = *self;
+        let f = formatter();
+        let (plain, alt) = match technique {
+            Some(Technique::Trait(name)) => {
+                let self_ty: Type = parse_quote!(Self);
+                bounds.require(&self_ty, quote!(::core::fmt::#name));
+                let body = quote_spanned! { span => ::core::fmt::#name::fmt(self, #f) };
+                return Ok((TokenStream2::new(), body));
             }
-            Some(Meta::NameValue(MetaNameValue {
-                lit: Lit::Str(format),
+            Some(Technique::Function(function)) => {
+                let body =
+                    quote_spanned! { span => ::core::fmt::Display::fmt(&#function(self), #f) };
+                return Ok((TokenStream2::new(), body));
+            }
+            Some(Technique::Format(plain, alt)) => (plain.clone(), alt.clone()),
+            Some(Technique::DocComments) => (self.docs(), None),
+            Some(Technique::Inner) if !fields.is_empty() => {
+                if matches!(fields, Fields::Named(_)) && fields.len() != 1 {
+                    return Err(Error::new(
+                        fields.span(),
+                        "display(inner) requires only single field in the structure",
+                    ));
+                }
+                (LitStr::new("{0}", span), Some(LitStr::new("{0:#}", span)))
+            }
+            Some(Technique::Lowercase) => (self.with_fields(self.name.to_lowercase()), None),
+            Some(Technique::Uppercase) => (self.with_fields(self.name.to_uppercase()), None),
+            None | Some(Technique::Inner) => {
+                let name = &self.name;
+                let text = match fields {
+                    Fields::Named(_) => format!("{name} {{{{ .. }}}}"),
+                    Fields::Unnamed(_) => format!("{name}(..)"),
+                    Fields::Unit => name.clone(),
+                };
+                (LitStr::new(&text, span), None)
+            }
+        };
+
+        let mut used = Vec::new();
+        let plain = self.write(&plain, &mut used, bounds)?;
+        let alt = alt.map(|alt| self.write(&alt, &mut used, bounds));
+        let body = match alt.transpose()? {
+            Some(alt) if alt.to_string() != plain.to_string() => {
+                quote! { if #f.alternate() { #alt } else { #plain } }
+            }
+            _ => plain,
+        };
+        let members = fields.members().enumerate();
+        let members = members.filter(|(index, _)| used.contains(index));
+        let bindings = members.map(|(index, member)| {
+            let binding = binding(index);
+            quote! { #member: #binding }
+        });
+        Ok((quote! { #( #bindings, )* }, body))
+    }
+
+    /// Generates the `write!` of a format string. The fields which it
+    /// refers to are added to `used`, and the bounds which they need to
+    /// `bounds`.
+    fn write(
+        &self,
+        format: &LitStr,
+        used: &mut Vec<usize>,
+        bounds: &mut Bounds<'_>,
+    ) -> Result<TokenStream2> {
+        let Format { text, args, traits } = scan_with_prefix(&format.value(), &self.prefix)
+            .map_err(|message| Error::new(format.span(), message))?;
+        for arg in &args {
+            if let ArgRef::Index(index) = arg &&
+                *index >= self.fields.len()
+            {
+                let message = format!("`{}` has no field `{index}`", self.name);
+                return Err(Error::new(format.span(), message));
+            }
+        }
+        for (arg, name) in traits {
+            if let Some((index, _)) = self.field(&arg) &&
+                self.separators[index].is_none()
+            {
+                let name = Ident::new(name, self.span);
+                let field = self.fields.iter().nth(index).expect("the index of a field");
+                bounds.require(&field.ty, quote!(::core::fmt::#name));
+            }
+        }
+        let mut keys = Vec::new();
+        let args = args.iter().filter_map(|arg| {
+            let (index, key) = self.field(arg)?;
+            if !used.contains(&index) {
+                used.push(index);
+            }
+            if keys.contains(&key) {
+                return None;
+            }
+            keys.push(key.clone());
+            let value = binding(index);
+            Some(match &self.separators[index] {
+                Some(separator) => quote! { #key = #value.join(#separator) },
+                None => quote! { #key = #value },
+            })
+        });
+        let f = formatter();
+        Ok(quote_spanned! { self.span => ::core::write!(#f, #text #(, #args)*) })
+    }
+
+    /// Finds the field which a format argument refers to, and makes the name
+    /// which the argument has in the scanned format string.
+    ///
+    /// A field is referred to by its position, as `{0}` or `{_0}`, and a
+    /// named field by its name as well. A format string names the field
+    /// `r#type` as `{type}`.
+    fn field(&self, arg: &ArgRef) -> Option<(usize, Ident)> {
+        let fields = self.fields;
+        match arg {
+            ArgRef::Index(index) => {
+                (*index < fields.len()).then(|| (*index, format_ident!("{}{}", self.prefix, index)))
+            }
+            ArgRef::Name(name) => {
+                let named = |(index, field): (usize, &Field)| {
+                    Some((index, field.ident.clone().filter(|ident| ident.unraw() == name)?))
+                };
+                let mut iter = fields.iter().enumerate();
+                iter.find_map(named).or_else(|| {
+                    let index: usize = name.strip_prefix('_')?.parse().ok()?;
+                    (index < fields.len())
+                        .then(|| (index, format_ident!("_{}", index)))
+                        .filter(|(_, key)| key == name)
+                })
+            }
+        }
+    }
+
+    /// Makes the format string out of the doc comments.
+    fn docs(&self) -> LitStr {
+        let mut text = String::new();
+        let mut span = self.span;
+        for attr in self.attrs.iter().filter(|attr| attr.path().is_ident("doc")) {
+            let Meta::NameValue(meta) = &attr.meta else {
+                continue;
+            };
+            let Expr::Lit(ExprLit {
+                lit: Lit::Str(literal),
                 ..
-            })) => Some(Technique::WithFormat(format, None)),
-            Some(_) => return Err(attr_err!(span, "argument must be a string literal")),
-            None => None,
-        };
-
-        if let Some(r) = res.as_mut() {
-            r.apply_docs(attrs)
-        }
-        if let Some(r) = res.as_mut() {
-            r.fix_fmt()
-        };
-
-        Ok(res)
-    }
-
-    pub fn to_fmt(&self, alt: bool) -> TokenStream2 {
-        match self {
-            Technique::FromTrait(fmt) => fmt.to_fmt(alt),
-            Technique::FromMethod(_) => quote! { "{}" },
-            Technique::WithFormat(fmt, fmt_alt) => {
-                if alt && fmt_alt.is_some() {
-                    let alt = fmt_alt
-                        .as_ref()
-                        .expect("we just checked that there are data");
-                    quote! {#alt}
-                } else {
-                    quote! {#fmt}
-                }
-            }
-            Technique::DocComments(doc) => quote! { #doc },
-            Technique::Inner => {
-                if alt {
-                    quote! { "{_0:#}" }
-                } else {
-                    quote! { "{_0}" }
-                }
-            }
-            Technique::Lowercase(fields_fmt) => quote! { #fields_fmt },
-            Technique::Uppercase(fields_fmt) => quote! { #fields_fmt },
-        }
-    }
-
-    #[allow(clippy::unnecessary_unwrap)]
-    pub fn into_token_stream2(self, fields: &Fields, span: Span, alt: bool) -> TokenStream2 {
-        match self {
-            Technique::FromTrait(fmt) => fmt.into_token_stream2(span),
-            Technique::FromMethod(path) => quote_spanned! { span =>
-                ::core::fmt::Display::fmt(&#path(self), f)
-            },
-            Technique::WithFormat(fmt, fmt_alt) => {
-                let format = if alt && fmt_alt.is_some() {
-                    let alt = fmt_alt.expect("we just checked that there are data");
-                    quote_spanned! { span => #alt }
-                } else {
-                    quote_spanned! { span => #fmt }
-                };
-                Self::impl_format(fields, &format, span)
-            }
-            Technique::DocComments(doc) => {
-                let format = quote_spanned! { span => #doc };
-                Self::impl_format(fields, &format, span)
-            }
-            Technique::Inner => {
-                let format = if alt {
-                    quote_spanned! { span => "{_0:#}" }
-                } else {
-                    quote_spanned! { span => "{_0}" }
-                };
-                Self::impl_format(fields, &format, span)
-            }
-            Technique::Lowercase(fields_fmt) => {
-                let format = quote_spanned! { span => #fields_fmt };
-                Self::impl_format(fields, &format, span)
-            }
-            Technique::Uppercase(fields_fmt) => {
-                let format = quote_spanned! { span => #fields_fmt };
-                Self::impl_format(fields, &format, span)
+            }) = &meta.value
+            else {
+                continue;
+            };
+            span = literal.span();
+            let fragment = literal.value().trim().replace("\\n", "\n");
+            if fragment.is_empty() || fragment == "\n" {
+                text.push('\n');
+            } else {
+                text.push_str(&fragment);
+                text.push(' ');
             }
         }
+        LitStr::new(&text.trim().replace(" \n", "\n"), span)
     }
 
-    fn impl_format(fields: &Fields, format: &TokenStream2, span: Span) -> TokenStream2 {
-        match fields {
-            // Format string
+    /// Makes the format string which prints `name` followed by the fields,
+    /// in the way the fields are written in the source.
+    fn with_fields(&self, name: String) -> LitStr {
+        let text = match self.fields {
             Fields::Named(fields) => {
-                let idents = fields
-                    .named
-                    .iter()
-                    .map(|f| f.ident.as_ref().unwrap())
-                    .collect::<Vec<_>>();
-                quote_spanned! { span =>
-                    write!(f, #format, #( #idents = self.#idents, )* )
-                }
+                let fields = fields.named.iter().enumerate().map(|(index, field)| {
+                    let name = field.ident.as_ref().expect("a named field").unraw();
+                    format!("{name}: {{{index}}}")
+                });
+                format!("{name} {{{{ {} }}}}", fields.collect::<Vec<_>>().join(", "))
             }
             Fields::Unnamed(fields) => {
-                let idents = (0..fields.unnamed.len())
-                    .map(|i| Ident::new(&format!("_{}", i), span))
-                    .collect::<Vec<_>>();
-                let selves = (0..fields.unnamed.len())
-                    .map(|i| {
-                        let index = Index::from(i);
-                        quote_spanned! { span => self.#index }
-                    })
-                    .collect::<Vec<_>>();
-                quote_spanned! { span =>
-                    write!(f, #format, #( #idents = #selves, )* )
-                }
+                let fields = (0..fields.unnamed.len()).map(|index| format!("{{{index}}}"));
+                format!("{name}({})", fields.collect::<Vec<_>>().join(", "))
             }
-            Fields::Unit => {
-                quote_spanned! { span =>
-                    f.write_str(#format)
-                }
-            }
-        }
-    }
-
-    fn apply_docs<'a>(&mut self, attrs: impl IntoIterator<Item = &'a Attribute> + Clone) {
-        if let Technique::DocComments(ref mut doc) = self {
-            for attr in attrs.into_iter().filter(|attr| attr.path.is_ident("doc")) {
-                if let Ok(Meta::NameValue(MetaNameValue {
-                    lit: Lit::Str(s), ..
-                })) = attr.parse_meta()
-                {
-                    let fragment = s.value().trim().replace("\\n", "\n");
-                    if fragment.is_empty() || fragment == "\n" {
-                        doc.push('\n');
-                    } else {
-                        doc.push_str(&fragment);
-                        doc.push(' ');
-                    }
-                }
-            }
-            *doc = doc.trim().replace(" \n", "\n");
-        }
-    }
-
-    fn apply_case(&mut self, type_str: &str, fields: &Fields) {
-        let (type_str_cased, fields_fmt) = match self {
-            Technique::Lowercase(ref mut f) => (type_str.to_lowercase(), f),
-            Technique::Uppercase(ref mut f) => (type_str.to_uppercase(), f),
-            _ => unreachable!(),
+            Fields::Unit => name,
         };
-        *fields_fmt = match fields {
-            Fields::Named(f) => {
-                let idents = f
-                    .named
-                    .iter()
-                    .map(|f| f.ident.as_ref().unwrap())
-                    .collect::<Vec<_>>();
-                let inner = idents
-                    .iter()
-                    .map(|ident| format!("{}: {{{0}}}", ident.to_string()))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{} {{{{ {} }}}}", type_str_cased, inner)
-            }
-            Fields::Unnamed(f) => {
-                let inner = (0..f.unnamed.len())
-                    .map(|i| format!("{{_{}}}", i))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{}({})", type_str_cased, inner)
-            }
-            Fields::Unit => type_str_cased,
-        };
-    }
-
-    fn fix_fmt(&mut self) {
-        fn fix(s: &str) -> String {
-            s.replace("{0", "{_0")
-                .replace("{1", "{_1")
-                .replace("{2", "{_2")
-                .replace("{3", "{_3")
-                .replace("{4", "{_4")
-                .replace("{5", "{_5")
-                .replace("{6", "{_6")
-                .replace("{7", "{_7")
-                .replace("{8", "{_8")
-                .replace("{9", "{_9")
-        }
-
-        if let Technique::WithFormat(fmt, x) = self {
-            *self = Technique::WithFormat(
-                LitStr::new(&fix(&fmt.value()), Span::call_site()),
-                x.clone(),
-            );
-        }
-        if let Technique::WithFormat(x, Some(fmt)) = self {
-            *self = Technique::WithFormat(
-                x.clone(),
-                Some(LitStr::new(&fix(&fmt.value()), Span::call_site())),
-            );
-        }
-        if let Technique::DocComments(fmt) = self {
-            *self = Technique::DocComments(fix(fmt))
-        }
+        LitStr::new(&text, self.span)
     }
 }
 
-fn has_formatters(ident: impl ToString, s: &str) -> bool {
-    let m1 = format!("{}{}:", '{', ident.to_string());
-    let m2 = format!("{}{}{}", '{', ident.to_string(), '}');
-    s.contains(&m1) || s.contains(&m2)
+/// The variable which a field is bound to.
+fn binding(index: usize) -> Ident {
+    format_ident!("__amplify_field_{}", index, span = Span::mixed_site())
 }
+
+/// The formatter, which a field or constant named `f` must not shadow.
+fn formatter() -> Ident { Ident::new("__amplify_f", Span::mixed_site()) }
 
 pub(crate) fn inner(input: DeriveInput) -> Result<TokenStream2> {
-    match input.data {
-        Data::Struct(ref data) => inner_struct(&input, data),
-        Data::Enum(ref data) => inner_enum(&input, data),
-        Data::Union(ref data) => inner_union(&input, data),
-    }
-}
-
-fn inner_struct(input: &DeriveInput, data: &DataStruct) -> Result<TokenStream2> {
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let (impl_generics, ty_generics, _) = input.generics.split_for_impl();
     let ident_name = &input.ident;
+    let f = formatter();
+    let mut bounds = Bounds::new(&input.generics);
+    let missing = || {
+        let message =
+            format!("Deriving `Display`: required attribute `{NAME}` is missing.\n{EXAMPLE}");
+        Error::new_spanned(&input, message)
+    };
 
-    let technique = Technique::from_attrs(&input.attrs, input.span())?.ok_or_else(|| {
-        Error::new(
-            input.span(),
-            format!("Deriving `Display`: required attribute `{}` is missing.\n{}", NAME, EXAMPLE),
-        )
-    })?;
-
-    let tokens_fmt = technique.to_fmt(false);
-    let tokens_alt = technique.to_fmt(true);
-    let str_fmt = tokens_fmt.to_string();
-    let str_alt = tokens_alt.to_string();
-
-    let display = match (&data.fields, &technique) {
-        (_, Technique::FromTrait(_)) | (_, Technique::FromMethod(_)) => technique
-            .clone()
-            .into_token_stream2(&data.fields, input.span(), false),
-        (Fields::Named(fields), Technique::Inner) => {
-            if fields.named.len() != 1 {
-                return Err(attr_err!(
-                    fields.span(),
-                    "display(inner) requires only single field in the structure"
+    let content = match &input.data {
+        Data::Struct(data) => {
+            let technique = Technique::read(&input.attrs)?.ok_or_else(missing)?;
+            let item = Item::new(ident_name, &data.fields, &input.attrs, input.span())?;
+            let (bindings, body) = item.display(Some(&technique), &mut bounds)?;
+            if bindings.is_empty() {
+                body
+            } else {
+                quote! {
+                    let Self { #bindings .. } = self;
+                    #body
+                }
+            }
+        }
+        Data::Enum(data) => {
+            let global = Technique::read(&input.attrs)?;
+            let arms = data.variants.iter().map(|variant| {
+                let local = Technique::read(&variant.attrs)?;
+                let technique = local.as_ref().or(global.as_ref());
+                let name = &variant.ident;
+                let item = Item::new(name, &variant.fields, &variant.attrs, variant.span())?;
+                let (bindings, body) = item.display(technique, &mut bounds)?;
+                Ok(quote_spanned! { variant.span() => Self::#name { #bindings .. } => #body, })
+            });
+            let arms = collect_all(arms)?;
+            // A reference to an enum without variants still needs an arm.
+            let value = if arms.is_empty() {
+                quote!(*self)
+            } else {
+                quote!(self)
+            };
+            quote! { match #value { #( #arms )* } }
+        }
+        Data::Union(_) => {
+            let technique = Technique::read(&input.attrs)?.ok_or_else(missing)?;
+            if matches!(technique, Technique::Inner) {
+                return Err(Error::new_spanned(
+                    ident_name,
+                    "display(inner) can't be used with a union: reading its field is unsafe",
                 ));
             }
-            let field = fields
-                .named
-                .first()
-                .expect("we just checked that there is a single field")
-                .ident
-                .as_ref()
-                .expect("named fields always have ident with the name");
-            quote_spanned! { field.span() =>
-                write!(f, #tokens_fmt, _0 = self.#field)
-            }
-        }
-        (Fields::Named(fields), _) => {
-            let idents = fields
-                .named
-                .iter()
-                .filter_map(|field| format_field(field, &str_fmt).transpose())
-                .collect::<Result<Vec<_>>>()?;
-            if str_fmt == str_alt {
-                quote_spanned! { fields.span() =>
-                    write!(f, #tokens_fmt, #( #idents, )*)
-                }
-            } else {
-                let idents_alt = fields
-                    .named
-                    .iter()
-                    .filter_map(|field| format_field(field, &str_alt).transpose())
-                    .collect::<Result<Vec<_>>>()?;
-                if str_fmt != str_alt {
-                    quote_spanned! { fields.span() =>
-                        if !f.alternate() {
-                            write!(f, #tokens_fmt, #( #idents, )*)
-                        } else {
-                            write!(f, #tokens_alt, #( #idents_alt, )*)
-                        }
-                    }
-                } else {
-                    quote_spanned! { fields.span() =>
-                        write!(f, #tokens_fmt, #( #idents = self.#idents, )*)
-                    }
-                }
-            }
-        }
-        (Fields::Unnamed(fields), _) => {
-            let f = (0..fields.unnamed.len()).map(Index::from);
-            let idents = f
-                .clone()
-                .filter(|ident| has_formatters(format!("_{}", ident.index), &str_fmt));
-            let nums = idents
-                .clone()
-                .map(|ident| Ident::new(&format!("_{}", ident.index), fields.span()))
-                .collect::<Vec<_>>();
-            let idents = idents.collect::<Vec<_>>();
-            if str_fmt == str_alt {
-                quote_spanned! { fields.span() =>
-                    write!(f, #tokens_fmt, #( #nums = self.#idents, )*)
-                }
-            } else {
-                let idents_alt =
-                    f.filter(|ident| has_formatters(format!("_{}", ident.index), &str_alt));
-                let nums_alt = idents_alt
-                    .clone()
-                    .map(|ident| Ident::new(&format!("_{}", ident.index), fields.span()))
-                    .collect::<Vec<_>>();
-                let idents_alt = idents_alt.collect::<Vec<_>>();
-                if str_fmt != str_alt {
-                    quote_spanned! { fields.span() =>
-                        if !f.alternate() {
-                            write!(f, #tokens_fmt, #( #nums = self.#idents, )*)
-                        } else {
-                            write!(f, #tokens_alt, #( #nums_alt = self.#idents_alt, )*)
-                        }
-                    }
-                } else {
-                    quote_spanned! { fields.span() =>
-                        write!(f, #tokens_fmt, #( #nums = self.#idents, )*)
-                    }
-                }
-            }
-        }
-        (Fields::Unit, _) => {
-            if str_fmt == str_alt {
-                quote_spanned! { data.fields.span() =>
-                    f.write_str(#tokens_fmt)
-                }
-            } else {
-                quote_spanned! { data.fields.span() =>
-                    f.write_str(if !f.alternate() { #tokens_fmt } else { #tokens_alt })
-                }
-            }
+            let item = Item::new(ident_name, &Fields::Unit, &input.attrs, input.span())?;
+            item.display(Some(&technique), &mut bounds)?.1
         }
     };
 
+    let where_clause = bounds.into_where_clause();
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::core::fmt::Display for #ident_name #ty_generics #where_clause {
-            fn fmt(&self, mut f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                #display
-            }
-        }
-    })
-}
-
-fn format_field(field: &syn::Field, str_fmt: &str) -> Result<Option<TokenStream2>> {
-    let ident = field.ident.as_ref().unwrap();
-    if !has_formatters(ident, str_fmt) {
-        return Ok(None);
-    }
-    let attr = match field.attrs.iter().find(|attr| attr.path.is_ident(NAME)) {
-        Some(attr) => attr,
-        None => return Ok(Some(quote_spanned! { ident.span() => #ident = self.#ident })),
-    };
-    match attr.parse_meta().unwrap() {
-        Meta::List(meta_list) => {
-            if meta_list.nested.len() > 1 {
-                return Err(attr_err!(attr, NAME, "too many arguments", FIELD_EXAMPLE));
-            }
-            match meta_list.nested.first() {
-                Some(NestedMeta::Meta(Meta::NameValue(MetaNameValue {
-                    path,
-                    lit: Lit::Str(separator),
-                    ..
-                }))) if path.is_ident("separator") => Ok(Some(
-                    quote_spanned! { ident.span() => #ident = self.#ident.join(#separator) },
-                )),
-                _ => Err(attr_err!(attr, NAME, "unexpected argument", FIELD_EXAMPLE)),
-            }
-        }
-        _ => Err(attr_err!(attr, NAME, "expected an argument", FIELD_EXAMPLE)),
-    }
-}
-
-fn inner_enum(input: &DeriveInput, data: &DataEnum) -> Result<TokenStream2> {
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
-    let ident_name = &input.ident;
-    let mut display = TokenStream2::new();
-
-    let global = Technique::from_attrs(&input.attrs, input.span())?;
-    // Ancient rust versions do not known about `matches!` macro
-    #[allow(clippy::match_like_matches_macro)]
-    let mut use_global = match global {
-        Some(Technique::Inner) | Some(Technique::Lowercase(_)) | Some(Technique::Uppercase(_)) => {
-            false
-        }
-        _ => true,
-    };
-
-    for v in &data.variants {
-        let type_name = &v.ident;
-        let type_str = format!("{}", type_name);
-
-        let mut local = Technique::from_attrs(&v.attrs, v.span())?;
-        let mut parent = global.clone();
-        let current = local.as_mut().or(parent.as_mut());
-        let mut current = current
-            .map(|r| {
-                r.apply_docs(&v.attrs);
-                r
-            })
-            .cloned();
-
-        if local.is_some() {
-            use_global = false;
-        }
-
-        if let Some(Technique::DocComments(_)) |
-        Some(Technique::Lowercase(_)) |
-        Some(Technique::Uppercase(_)) = current
-        {
-            use_global = false;
-            if let Some(t) = current.as_mut() {
-                match t {
-                    Technique::DocComments(_) => {
-                        *t = Technique::DocComments(String::new());
-                        t.apply_docs(&v.attrs);
-                        t.fix_fmt();
-                    }
-                    Technique::Lowercase(_) => {
-                        *t = Technique::Lowercase(String::new());
-                        t.apply_case(&type_str, &v.fields);
-                        t.fix_fmt();
-                    }
-                    Technique::Uppercase(_) => {
-                        *t = Technique::Uppercase(String::new());
-                        t.apply_case(&type_str, &v.fields);
-                        t.fix_fmt();
-                    }
-                    _ => unreachable!(),
-                }
-            }
-        }
-
-        let tokens_fmt = current.as_ref().map(|t| t.to_fmt(false));
-        let tokens_alt = current.as_ref().map(|t| t.to_fmt(true));
-
-        match (&v.fields, &tokens_fmt, &tokens_alt) {
-            (Fields::Named(_), None, _) => {
-                display.extend(quote_spanned! { v.span() =>
-                    Self::#type_name { .. } => f.write_str(concat!(#type_str, " { .. }")),
-                });
-            }
-            (Fields::Unnamed(_), None, _) => {
-                display.extend(quote_spanned! { v.span() =>
-                    Self::#type_name(..) => f.write_str(concat!(#type_str, "(..)")),
-                });
-            }
-            (Fields::Unit, None, _) => {
-                display.extend(quote_spanned! { v.span() =>
-                    Self::#type_name => f.write_str(#type_str),
-                });
-            }
-            (Fields::Named(fields), Some(tokens_fmt), Some(tokens_alt)) => {
-                if let Some(Technique::Inner) = current {
-                    if fields.named.len() != 1 {
-                        return Err(attr_err!(
-                            fields.span(),
-                            "display(inner) requires only single field in the structure"
-                        ));
-                    }
-                    let field = fields
-                        .named
-                        .first()
-                        .expect("we just checked that there is a single field")
-                        .ident
-                        .as_ref()
-                        .expect("named fields always have ident with the name");
-                    display.extend(quote_spanned! { v.span() =>
-                        Self::#type_name { #field, .. } => {
-                            write!(f, #tokens_fmt, _0 = #field)
-                        }
-                    });
-                } else if let Some(Technique::FromTrait(tr)) = current {
-                    let stream =
-                        Technique::FromTrait(tr).into_token_stream2(&v.fields, v.span(), false);
-                    display.extend(quote_spanned! { v.span() =>
-                        Self::#type_name { .. } => {
-                            #stream
-                        }
-                    })
-                } else {
-                    let f = fields.named.iter().map(|f| f.ident.as_ref().unwrap());
-                    let idents = f
-                        .clone()
-                        .filter(|ident| has_formatters(ident, &tokens_fmt.to_string()))
-                        .collect::<Vec<_>>();
-                    let idents_alt = f
-                        .filter(|ident| has_formatters(ident, &tokens_alt.to_string()))
-                        .collect::<Vec<_>>();
-                    if tokens_fmt.to_string() != tokens_alt.to_string() {
-                        display.extend(quote_spanned! { v.span() =>
-                            Self::#type_name { #( #idents, )* .. } if !f.alternate() => {
-                                write!(f, #tokens_fmt, #( #idents = #idents, )*)
-                            },
-                            Self::#type_name { #( #idents, )* .. } => {
-                                write!(f, #tokens_alt, #( #idents_alt = #idents_alt, )*)
-                            },
-                        });
-                    } else {
-                        display.extend(quote_spanned! { v.span() =>
-                            Self::#type_name { #( #idents, )* .. } => {
-                                write!(f, #tokens_fmt, #( #idents = #idents, )*)
-                            },
-                        });
-                    }
-                }
-            }
-            (Fields::Unnamed(fields), Some(tokens_fmt), Some(tokens_alt)) => {
-                if let Some(Technique::FromTrait(tr)) = current {
-                    let stream =
-                        Technique::FromTrait(tr).into_token_stream2(&v.fields, v.span(), false);
-                    display.extend(quote_spanned! { v.span() =>
-                        Self::#type_name(..) => {
-                            #stream
-                        }
-                    })
-                } else {
-                    let f =
-                        (0..fields.unnamed.len()).map(|i| Ident::new(&format!("_{}", i), v.span()));
-                    let idents = f
-                        .clone()
-                        .filter(|ident| has_formatters(ident, &tokens_fmt.to_string()))
-                        .collect::<Vec<_>>();
-                    let idents_alt = f
-                        .filter(|ident| has_formatters(ident, &tokens_alt.to_string()))
-                        .collect::<Vec<_>>();
-                    if tokens_fmt.to_string() != tokens_alt.to_string() {
-                        display.extend(quote_spanned! { v.span() =>
-                            Self::#type_name ( #( #idents, )* .. ) if !f.alternate() => {
-                                write!(f, #tokens_fmt, #( #idents = #idents, )*)
-                            },
-                            Self::#type_name ( #( #idents, )* .. ) => {
-                                write!(f, #tokens_alt, #( #idents_alt = #idents_alt, )*)
-                            },
-                        });
-                    } else {
-                        display.extend(quote_spanned! { v.span() =>
-                            Self::#type_name ( #( #idents, )* .. ) => {
-                                write!(f, #tokens_fmt, #( #idents = #idents, )*)
-                            },
-                        });
-                    }
-                }
-            }
-            (Fields::Unit, Some(tokens_fmt), Some(tokens_alt)) => {
-                if let Some(Technique::Inner) = current {
-                    display.extend(quote_spanned! { v.span() =>
-                        Self::#type_name => f.write_str(#type_str),
-                    });
-                } else {
-                    display.extend(quote_spanned! { v.span() =>
-                        Self::#type_name => f.write_str(if !f.alternate() { #tokens_fmt } else { #tokens_alt }),
-                    });
-                }
-            }
-            _ => unreachable!(),
-        }
-    }
-
-    let content = match (use_global, global) {
-        (false, _) => quote! {
-            match self {
-                #display
-            }
-        },
-        (true, Some(tenchique)) => {
-            let format_str =
-                tenchique
-                    .clone()
-                    .into_token_stream2(&Fields::Unit, input.span(), false);
-            let format_alt = tenchique.into_token_stream2(&Fields::Unit, input.span(), true);
-            if format_str.to_string() != format_alt.to_string() {
-                quote! {
-                    if f.alternate() {
-                        #format_alt
-                    } else {
-                        #format_str
-                    }
-                }
-            } else {
-                quote! { #format_str }
-            }
-        }
-        _ => unreachable!(),
-    };
-
-    Ok(quote! {
-        #[automatically_derived]
-        impl #impl_generics ::core::fmt::Display for #ident_name #ty_generics #where_clause {
-            #![allow(clippy::if_same_then_else)]
-            fn fmt(&self, mut f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                #content
-            }
-        }
-    })
-}
-
-fn inner_union(input: &DeriveInput, data: &DataUnion) -> Result<TokenStream2> {
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
-    let ident_name = &input.ident;
-    let mut display = vec![];
-
-    let global = Technique::from_attrs(&input.attrs, input.span())?;
-
-    for field in &data.fields.named {
-        let type_name = field
-            .ident
-            .clone()
-            .expect("named attributes are always named");
-        let type_str = format!("{}", type_name);
-
-        let format = Technique::from_attrs(&field.attrs, field.span())?
-            .or_else(|| global.clone())
-            .map(|t| (t.to_fmt(false), t.to_fmt(true)));
-
-        match format {
-            None => {
-                display.push(quote_spanned! { field.span() =>
-                    Self::#type_name => #type_str,
-                });
-            }
-            Some((format_str, format_alt)) => {
-                display.push(quote_spanned! { field.span() =>
-                    Self::#type_name if !f.alternate() => #format_str,
-                    Self::#type_name => #format_alt,
-                });
-            }
-        }
-    }
-
-    let content = match global {
-        Some(tenchique) => {
-            let format_str =
-                tenchique
-                    .clone()
-                    .into_token_stream2(&Fields::Unit, input.span(), false);
-            let format_alt = tenchique.into_token_stream2(&Fields::Unit, input.span(), true);
-            if format_str.to_string() != format_alt.to_string() {
-                quote! {
-                    if f.alternate() {
-                        #format_alt
-                    } else {
-                        #format_str
-                    }
-                }
-            } else {
-                quote! { #format_str }
-            }
-        }
-        None => quote! {
-            let s = match self {
-                #( #display )*
-            };
-            f.write_str(s)
-        },
-    };
-    Ok(quote! {
-        #[automatically_derived]
-        impl #impl_generics ::core::fmt::Display for #ident_name #ty_generics #where_clause {
-            #![allow(clippy::if_same_then_else)]
-            fn fmt(&self, mut f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+            fn fmt(&self, #f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 #content
             }
         }

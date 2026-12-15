@@ -6,7 +6,9 @@ target/
 **/*.rs.bk
 
 /.idea
+/.junie
 
 *.swp
+.DS_Store
 
 /dep_test
