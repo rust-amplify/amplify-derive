@@ -176,3 +176,43 @@ impl ParametrizedAttr {
         self.named.iter().position(|(ident, _)| ident == name)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use quote::quote;
+    use syn::{Attribute, DeriveInput, parse_str};
+
+    use super::Attr;
+    use crate::{ArgValueReq, AttrReq};
+
+    fn attribute(source: &str) -> Attribute {
+        let input: DeriveInput = parse_str(source).expect("valid item with an attribute");
+        input.attrs.into_iter().next().expect("attribute present")
+    }
+
+    #[test]
+    fn formats_tokens_iterates_args_and_attaches_errors() {
+        let bare = Attr::parse(&attribute("#[tag] struct Item;")).expect("bare parses");
+        let valued = Attr::parse(&attribute("#[tag = \"v\"] struct Item;")).expect("value parses");
+        let listed = Attr::parse(&attribute("#[tag(a, b = 1)] struct Item;")).expect("list parses");
+
+        assert_eq!(bare.args().count(), 0);
+        assert_eq!(valued.args().count(), 0);
+        assert_eq!(listed.args().count(), 2);
+
+        assert_eq!(quote!(#bare).to_string(), "tag");
+        assert_eq!(quote!(#valued).to_string(), "tag = \"v\"");
+        assert_eq!(quote!(#listed).to_string(), "tag (a , b = 1)");
+
+        let rules = AttrReq::new("tag")
+            .arg("present", ArgValueReq::with_default(""))
+            .arg("absent", ArgValueReq::with_default(""));
+        let raw = [attribute("#[tag(present = \"ok\")] struct Item;")];
+        let checked = rules
+            .single(&raw)
+            .expect("valid")
+            .expect("attribute present");
+        assert_eq!(checked.error_at("present", "bad present").to_string(), "bad present");
+        assert_eq!(checked.error_at("absent", "bad absent").to_string(), "bad absent");
+    }
+}

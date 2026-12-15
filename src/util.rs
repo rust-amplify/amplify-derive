@@ -167,5 +167,26 @@ mod tests {
         let rendered = quote!(#clause).to_string();
         assert!(rendered.contains("< T as Trait > :: Item : :: core :: fmt :: Display"));
         assert!(rendered.contains("(for < 'a > fn (& 'a T)) : :: core :: fmt :: Debug"));
+
+        let mut composite = Bounds::new(&generics);
+        for ty in [
+            parse_quote!(&[T]),
+            parse_quote!([T; 4]),
+            parse_quote!(*const (u8, (T))),
+            parse_quote!(fn(u8) -> T),
+            parse_quote!(dyn Iterator<Item = T>),
+            parse_quote!(impl Fn(T) -> u8),
+            parse_quote!(Holder<Assoc: Trait<T>>),
+        ] {
+            composite.require(&ty, quote!(Clone));
+        }
+        assert_eq!(
+            composite
+                .into_where_clause()
+                .expect("predicates")
+                .predicates
+                .len(),
+            7
+        );
     }
 }

@@ -386,10 +386,20 @@ mod tests {
     fn named_values_round_trip_as_literals_types_and_expressions() {
         let value: Value = syn::parse_str("Vec::<u8>::new()").expect("expression parses");
         assert!(matches!(value, Value::Expr(_)));
+        assert!(value.lit_str().is_err());
         let ty: Type = syn::parse_str("[u8; 4]").expect("array type parses");
-        assert_eq!(quote::quote!(#ty).to_string(), "[u8 ; 4]");
+        let ty_value = Value::from(ty);
+        assert_eq!(quote::quote!(#ty_value).to_string(), "[u8 ; 4]");
         let lit: Lit = syn::parse_str("\"hello\"").expect("literal parses");
-        assert_eq!(quote::quote!(#lit).to_string(), "\"hello\"");
+        let lit_value = Value::from(lit);
+        assert_eq!(quote::quote!(#lit_value).to_string(), "\"hello\"");
+
+        let attr =
+            Attr::parse(&attribute("#[attr(\"lit\", u8, k = 1 + 2)] struct Item;")).expect("valid");
+        let args = attr.args().collect::<Vec<_>>();
+        assert!(args[0].as_path().is_none());
+        assert_eq!(args[0].error("bad arg").to_string(), "bad arg");
+        assert_eq!(quote::quote!(#(#args),*).to_string(), "\"lit\" , u8 , k = 1 + 2");
     }
 
     #[test]

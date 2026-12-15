@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded pull-request runs so rebases do not hold runner slots.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 

@@ -30,7 +30,14 @@ use syn::{DeriveInput, File, Item, Result, Token};
 
 /// Runs the derive macros of this crate which are named on `item`.
 fn expand(item: &Item) -> TokenStream2 {
-    let input: DeriveInput = syn::parse2(item.to_token_stream()).expect("a type definition");
+    if let Item::Mod(module) = item &&
+        let Some((_, items)) = &module.content
+    {
+        return items.iter().map(expand).collect();
+    }
+    let Ok(input) = syn::parse2::<DeriveInput>(item.to_token_stream()) else {
+        return TokenStream2::new();
+    };
     let mut output = TokenStream2::new();
     for attr in input
         .attrs
@@ -42,7 +49,8 @@ fn expand(item: &Item) -> TokenStream2 {
             .parse_args_with(names)
             .expect("a list of derive macros")
         {
-            let derive: fn(DeriveInput) -> Result<TokenStream2> = match name.get_ident() {
+            let ident = name.segments.last().map(|segment| &segment.ident);
+            let derive: fn(DeriveInput) -> Result<TokenStream2> = match ident {
                 Some(name) if name == "Display" => crate::display::inner,
                 Some(name) if name == "Error" => crate::error::inner,
                 Some(name) if name == "From" => crate::from::inner,
@@ -73,7 +81,9 @@ fn generated_code_matches_the_snapshots() {
     assert!(!inputs.is_empty(), "no inputs in {}", dir.display());
 
     for input in inputs {
-        let source = fs::read_to_string(&input).expect("a readable input");
+        let source = fs::read_to_string(&input)
+            .expect("a readable input")
+            .replace("\r\n", "\n");
         let source = syn::parse_file(&source).expect("an input which parses");
         let generated = source.items.iter().map(expand).collect();
         let generated: File = syn::parse2(generated).expect("generated code which parses");
@@ -85,15 +95,16 @@ fn generated_code_matches_the_snapshots() {
             continue;
         }
         // The snapshot goes through the same printer, so its layout is free.
-        let expected = fs::read_to_string(&snapshot).unwrap_or_default();
+        let expected = fs::read_to_string(&snapshot)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
         let expected = syn::parse_file(&expected).expect("a snapshot which parses");
         let expected = prettyplease::unparse(&expected);
         if generated != expected {
             let line = |text: &str, number| text.lines().nth(number).unwrap_or_default().to_owned();
+            let total = generated.lines().count().max(expected.lines().count());
             let differs = |number: &usize| line(&generated, *number) != line(&expected, *number);
-            let number = (0..generated.lines().count())
-                .find(differs)
-                .unwrap_or_default();
+            let number = (0..total).find(differs).unwrap_or_default();
             let (generated, expected) = (line(&generated, number), line(&expected, number));
             panic!(
                 "the code generated for {} differs from {} at line {}:\n  snapshot:  \
@@ -104,5 +115,30 @@ fn generated_code_matches_the_snapshots() {
                 number + 1,
             );
         }
+    }
+}
+
+#[test]
+fn compile_fail_fixtures_report_errors() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ui");
+    let files = fs::read_dir(&dir).expect("the directory of the UI fixtures");
+    let mut inputs = files
+        .map(|file| file.expect("a file").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+        .collect::<Vec<_>>();
+    inputs.sort();
+    assert!(!inputs.is_empty(), "no inputs in {}", dir.display());
+
+    for input in inputs {
+        let source = fs::read_to_string(&input)
+            .expect("a readable UI fixture")
+            .replace("\r\n", "\n");
+        let source = syn::parse_file(&source).expect("a UI fixture which parses");
+        let generated: TokenStream2 = source.items.iter().map(expand).collect();
+        assert!(
+            generated.to_string().contains("compile_error"),
+            "expected a derive error in {}",
+            input.display(),
+        );
     }
 }
