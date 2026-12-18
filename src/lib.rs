@@ -20,7 +20,6 @@
 //! Amplifying Rust language capabilities: multiple generic trait
 //! implementations, type wrappers, derive macros.
 
-mod as_any;
 mod display;
 mod error;
 mod format;
@@ -83,8 +82,9 @@ use syn::{DeriveInput, parse_macro_input};
 ///     fn some_fmt(_: &Enum) -> String { s!("Some") }
 ///     assert_eq!(format!("{}", Enum::Once(3)), s!("Some"))
 ///    ```
-///    Formatting function must return [`String`] and take a single `self`
-///    argument (if you need formatting with streamed output, use one of
+///    Formatting function must return a value implementing [`Display`] (such as
+///    [`&str`](str), `amplify::str::AsciiStr`, or [`String`]) and take a single
+///    `&self` argument (if you need formatting with streamed output, use one of
 ///    existing formatting traits as shown in pt. 1).
 /// 3. Custom format string:
 ///    ```
@@ -229,8 +229,9 @@ use syn::{DeriveInput, parse_macro_input};
 /// `{value:>width$}`. A name which is not a field is looked up where the type
 /// is defined, which lets a format string print a constant.
 ///
-/// A field with `#[display(separator = "...")]` is a collection of strings,
-/// which are joined with the separator.
+/// A field with `#[display(separator = "...")]` is an iterable collection
+/// whose items implement [`Display`], formatted with the separator between
+/// them without allocating.
 ///
 /// When the type of a field depends on a type parameter, the implementation
 /// requires the formatting trait which the placeholder of the field uses:
@@ -341,11 +342,10 @@ pub fn derive_display(input: TokenStream) -> TokenStream {
 /// doc comments for generating error descriptions; with `#[derive(From)]` it
 /// may automatically implement transofrations from other error types.
 ///
-/// The macro implements [`core::error::Error`] and `From<Error> for String`.
-/// It works in `no_std` crates that have the `alloc` crate available. When
-/// derived on a generic type, `Debug` and `Display` bounds are added
-/// automatically. Note that [`core::error::Error::source`] is not generated
-/// automatically.
+/// The macro implements [`core::error::Error`]. It works in `no_std`
+/// environments without `alloc`. When derived on a generic type, `Debug` and
+/// `Display` bounds are added automatically. Note that
+/// [`core::error::Error::source`] is not generated automatically.
 ///
 /// # Example
 ///
@@ -472,57 +472,6 @@ pub fn derive_error(input: TokenStream) -> TokenStream {
 pub fn derive_from(input: TokenStream) -> TokenStream {
     let derive_input = parse_macro_input!(input as DeriveInput);
     from::inner(derive_input)
-        .unwrap_or_else(|e| e.to_compile_error())
-        .into()
-}
-
-/// Trait `amplify::AsAny` allows simple conversion of any type into a
-/// generic "thick" pointer `&dyn Any` (see [`::core::any::Any`]), that can be
-/// later converted back to the original type with a graceful failing for all
-/// other conversions. `AsAny` derive macro allows to implement this trait for
-/// arbitrary types without much hassle. Generic types automatically receive a
-/// `Self: 'static` bound, and `#[amplify_crate(path)]` can override the path
-/// to the `amplify` crate (defaults to `::amplify`).
-///
-/// # Example
-///
-/// ```
-/// # #[macro_use] extern crate amplify_derive;
-/// extern crate amplify;
-/// use amplify::AsAny;
-///
-/// #[derive(AsAny, Copy, Clone, PartialEq, Eq, Debug)]
-/// struct Point {
-///     pub x: u64,
-///     pub y: u64,
-/// }
-///
-/// #[derive(AsAny, PartialEq, Debug)]
-/// struct Circle {
-///     pub radius: f64,
-///     pub center: Point,
-/// }
-///
-/// let mut point = Point { x: 1, y: 2 };
-/// let point_ptr = point.as_any();
-///
-/// let mut circle = Circle {
-///     radius: 18.,
-///     center: point,
-/// };
-/// let circle_ptr = circle.as_any();
-///
-/// assert_eq!(point_ptr.downcast_ref(), Some(&point));
-/// assert_eq!(circle_ptr.downcast_ref(), Some(&circle));
-/// assert_eq!(circle_ptr.downcast_ref::<Point>(), None);
-///
-/// let p = point_ptr.downcast_ref::<Point>().unwrap();
-/// assert_eq!(p.x, 1)
-/// ```
-#[proc_macro_derive(AsAny, attributes(amplify_crate))]
-pub fn derive_as_any(input: TokenStream) -> TokenStream {
-    let derive_input = parse_macro_input!(input as DeriveInput);
-    as_any::inner(derive_input)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

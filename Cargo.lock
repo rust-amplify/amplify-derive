@@ -3,34 +3,93 @@
 version = 4
 
 [[package]]
-name = "amplify"
-version = "4.4.0"
+name = "allocator-api2"
+version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "213783efd41ed08b2861e86dd5aac633cf612f861e9222ace8b3621bd58af5c6"
+checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
+
+[[package]]
+name = "amplify"
+version = "5.0.0-beta.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a815256d965afc128b2b5f8baf10cdaaeee25c6ffa0fd2ad9d22f9dd7bba7cd"
 dependencies = [
+ "amplify_io",
  "amplify_num",
- "ascii",
- "wasm-bindgen",
+ "amplify_str",
+ "collections-traits",
+ "confined",
+ "confined_io",
+ "serde",
+]
+
+[[package]]
+name = "amplify_ascii"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c05afcca064cea7feb0864712599d335c056f0d5ff8c0e7fed7d44122714492f"
+dependencies = [
+ "amplify_serde",
+ "serde_core",
 ]
 
 [[package]]
 name = "amplify_derive"
-version = "5.0.0-beta.1"
+version = "5.0.0-beta.5"
 dependencies = [
  "amplify",
  "amplify_syn",
  "prettyplease",
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn",
  "trybuild",
 ]
 
 [[package]]
-name = "amplify_num"
-version = "0.5.0"
+name = "amplify_io"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddce3bc63e807ea02065e8d8b702695f3d302ae4158baddff8b0ce5c73947251"
+checksum = "92773b93ee0209dd7352cceb5bedeeb7d9915be76138a04f8a69b23ba8fae6d6"
+
+[[package]]
+name = "amplify_num"
+version = "0.6.0-beta.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ed6e6f82871ed9f8895b60b8f6e5262151b0b9c28e5bb1bf36555be0c61bb11"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "amplify_serde"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bcccfa433c52aa518e7eb9e3b56862df8ed4a38cff69ec0669366a4d6695e648"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
+name = "amplify_str"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4eb5cc9483d42e7a3f73f1fd7b09974289e63556ef31f5cdafcd7e4ea086c895"
+dependencies = [
+ "amplify_ascii",
+ "amplify_serde",
+ "amplify_stringly",
+ "serde_core",
+]
+
+[[package]]
+name = "amplify_stringly"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "367eae5f7a0e1856bd580f444301d7bd44ca6945684ee917f6560db657dc7911"
+dependencies = [
+ "amplify_serde",
+]
 
 [[package]]
 name = "amplify_syn"
@@ -38,26 +97,50 @@ version = "3.0.0-beta.1"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn",
 ]
 
 [[package]]
-name = "ascii"
-version = "1.1.0"
+name = "byteorder"
+version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
-name = "bumpalo"
-version = "3.14.0"
+name = "collections-traits"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f30e7476521f6f8af1a1c4c0b8cc94f0bee37d91763d0ca2665f299b6cd8aec"
+checksum = "0453466d5d5a91012dc077696c0b1ee66dbdc6be294e9a70b8a8727f43c3fefb"
+dependencies = [
+ "allocator-api2",
+ "amplify_ascii",
+ "heapless",
+ "indexmap",
+]
 
 [[package]]
-name = "cfg-if"
-version = "1.0.0"
+name = "confined"
+version = "0.5.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baf1de4339761588bc0619e3cbc0120ee582ebb74b53b4efbf79117bd2da40fd"
+checksum = "e216c8495552cacf3d37c35e8d9858596c5c81056a1f38b77460b5c3c3791538"
+dependencies = [
+ "amplify_ascii",
+ "amplify_num",
+ "collections-traits",
+ "indexmap",
+ "serde",
+]
+
+[[package]]
+name = "confined_io"
+version = "0.5.0-beta.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2a3a07841eb506aa2b28a67424a26788b2b052839639784b1e1fdd1996fb6d5"
+dependencies = [
+ "amplify_io",
+ "amplify_num",
+ "confined",
+]
 
 [[package]]
 name = "equivalent"
@@ -72,10 +155,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "hash32"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47d60b12902ba28e2730cd37e95b8c9223af2808df9e902d4df49588d1470606"
+dependencies = [
+ "byteorder",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+
+[[package]]
+name = "heapless"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
+dependencies = [
+ "hash32",
+ "stable_deref_trait",
+]
 
 [[package]]
 name = "indexmap"
@@ -94,22 +196,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
-name = "log"
-version = "0.4.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5e6163cb8c49088c2c36f57875e58ccd8c87c7427f7fbd50ea6710b2f3f2e8f"
-
-[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
-[[package]]
-name = "once_cell"
-version = "1.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd8b5dd2ae5ed71462c540258bedcb51965123ad7e7ccf4b9a8cafaa4a63576d"
 
 [[package]]
 name = "prettyplease"
@@ -118,7 +208,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
 dependencies = [
  "proc-macro2",
- "syn 3.0.10",
+ "syn",
 ]
 
 [[package]]
@@ -146,6 +236,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -165,7 +256,7 @@ checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.10",
+ "syn",
 ]
 
 [[package]]
@@ -191,15 +282,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "syn"
-version = "2.0.38"
+name = "stable_deref_trait"
+version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e96b79aaa137db8f61e26363a0c9b47d8b4ec75da28b7d1d614c2303e232408b"
-dependencies = [
- "proc-macro2",
- "quote",
- "unicode-ident",
-]
+checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "syn"
@@ -286,60 +372,6 @@ name = "unicode-ident"
 version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3354b9ac3fae1ff6755cb6db53683adb661634f67557942dea4facebec0fee4b"
-
-[[package]]
-name = "wasm-bindgen"
-version = "0.2.87"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7706a72ab36d8cb1f80ffbf0e071533974a60d0a308d01a5d0375bf60499a342"
-dependencies = [
- "cfg-if",
- "wasm-bindgen-macro",
-]
-
-[[package]]
-name = "wasm-bindgen-backend"
-version = "0.2.87"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ef2b6d3c510e9625e5fe6f509ab07d66a760f0885d858736483c32ed7809abd"
-dependencies = [
- "bumpalo",
- "log",
- "once_cell",
- "proc-macro2",
- "quote",
- "syn 2.0.38",
- "wasm-bindgen-shared",
-]
-
-[[package]]
-name = "wasm-bindgen-macro"
-version = "0.2.87"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dee495e55982a3bd48105a7b947fd2a9b4a8ae3010041b9e0faab3f9cd028f1d"
-dependencies = [
- "quote",
- "wasm-bindgen-macro-support",
-]
-
-[[package]]
-name = "wasm-bindgen-macro-support"
-version = "0.2.87"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54681b18a46765f095758388f2d0cf16eb8d4169b639ab575a8f5693af210c7b"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.38",
- "wasm-bindgen-backend",
- "wasm-bindgen-shared",
-]
-
-[[package]]
-name = "wasm-bindgen-shared"
-version = "0.2.87"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca6ad05a4870b2bf5fe995117d3728437bd27d7cd5f06f13c17443ef369775a1"
 
 [[package]]
 name = "winapi-util"

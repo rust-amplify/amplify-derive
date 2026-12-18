@@ -23,7 +23,7 @@ mod no_implicit_prelude {
     #[display("{items}")]
     pub struct Joined {
         #[display(separator = ", ")]
-        pub items: ::std::vec::Vec<&'static str>,
+        pub items: [&'static str; 2],
     }
 
     #[derive(::amplify_derive::Display, ::core::fmt::Debug)]
@@ -211,6 +211,20 @@ enum VariantItems {
 }
 
 #[derive(Display)]
+#[display("{0} / {0}")]
+struct SliceItems<'a, const N: usize>(
+    #[display(separator = "{")] &'a [amplify::str::AsciiStr<'a>],
+    #[display(separator = ":")] [u8; N],
+);
+
+#[derive(Display)]
+#[display("{0}:{1}")]
+struct ArrayItems<const N: usize>(
+    #[display(separator = ", ")] [&'static str; N],
+    #[display(separator = ".")] [u8; 3],
+);
+
+#[derive(Display)]
 #[display(lowercase)]
 struct LowerPoint {
     x: u8,
@@ -389,6 +403,12 @@ fn separators_join_tuple_fields() {
     };
     assert_eq!(format!("{named}"), "(a-b)");
     assert_eq!(format!("{named:#}"), "a-b");
+
+    let ascii = [amplify::astr!("alpha"), amplify::astr!("beta")];
+    assert_eq!(format!("{}", SliceItems(&ascii, [1, 2])), "alpha{beta / alpha{beta");
+    assert_eq!(format!("{}", ArrayItems([], [1, 2, 3])), ":1.2.3");
+    assert_eq!(format!("{}", ArrayItems(["solo"], [7, 8, 9])), "solo:7.8.9");
+    assert_eq!(format!("{}", ArrayItems(["a", "b", "c"], [7, 8, 9])), "a, b, c:7.8.9");
 }
 
 #[test]
@@ -441,12 +461,7 @@ fn generated_code_does_not_depend_on_the_prelude() {
     assert_eq!(format!("{:#}", Named { x: 1 }), "<1>");
     assert_eq!(format!("{}", Tuple(2)), "2");
     assert_eq!(format!("{}", Unit), "unit");
-    assert_eq!(
-        format!("{}", Joined {
-            items: vec!["a", "b"]
-        }),
-        "a, b"
-    );
+    assert_eq!(format!("{}", Joined { items: ["a", "b"] }), "a, b");
     assert_eq!(format!("{}", Debugged(3)), "Debugged(3)");
     assert_eq!(format!("{}", Variants::Tuple(4, 5)), "4");
     assert_eq!(format!("{:#}", Variants::Tuple(4, 5)), "5");

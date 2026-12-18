@@ -14,12 +14,20 @@ mod display_expanded {
     pub fn render_shout() -> String { Shout("ok").to_string() }
 }
 
-mod error_as_any_expanded {
-    use core::fmt::Debug;
+mod error_expanded {
+    use core::fmt::{self, Debug, Display, Formatter};
 
-    use amplify_derive::{AsAny, Error};
+    use amplify_derive::Error;
 
-    include!("expand/error_as_any.rs");
+    include!("expand/error.rs");
+
+    impl Debug for Simple {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { f.write_str("Simple") }
+    }
+
+    impl Display for Simple {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result { f.write_str("simple") }
+    }
 }
 
 mod from_expanded {

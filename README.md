@@ -24,7 +24,6 @@ Minimum supported Rust version (MSRV): 1.100.0. Rust edition: 2024.
 - [From](#from-derive)
 - [Wrapper](#wrapper-derive)
 - [Getters](#getters-derive)
-- [AsAny](#asany-derive)
 
 ## Display derive
 
@@ -46,7 +45,8 @@ Minimum supported Rust version (MSRV): 1.100.0. Rust edition: 2024.
         }
     }
    ```
-   Formatting function must return `String` and take a single `self`
+   Formatting function must return a value implementing `Display` (such as
+   `&str`, `amplify::str::AsciiStr`, or `String`) and take a single `&self`
    argument (if you need formatting with streamed output, use one of
    existing formatting traits as shown in pt. 1).
 3. Custom format string:
@@ -134,7 +134,8 @@ On an enum, an attribute on the type applies to every variant which has no
 attribute of its own, and a variant without any attribute prints its name.
 `lowercase` and `uppercase` print the name of the type or of the variant with
 its fields, `inner` prints the only field, and a field with
-`#[display(separator = ", ")]` is joined with the separator.
+`#[display(separator = ", ")]` formats its items with the separator without
+allocating.
 
 When the type of a field depends on a type parameter, the implementation
 requires the formatting trait which the placeholder of that field uses.
@@ -146,10 +147,9 @@ are used. With `#[derive(Display)]` and `[display(doc_comments)]` it uses
 doc comments for generating error descriptions; with `#[derive(From)]` it
 may automatically implement transofrations from other error types.
 
-The macro implements `core::error::Error` and a conversion of the error into
-`String`. It works in `no_std` crates which have the `alloc` crate, and adds
-`Debug` and `Display` bounds automatically for generic error types (`Error::source`
-is not generated automatically).
+The macro implements `core::error::Error`. It works in `no_std` environments
+without `alloc`, and adds `Debug` and `Display` bounds automatically for generic
+error types (`Error::source` is not generated automatically).
 
 ```rust
 #[derive(Debug, Display, Error)]
@@ -325,48 +325,4 @@ let mut two = Two::default();
 assert_eq!(two.flag(), false);
 two.list_mut().push(1);
 assert_eq!(two.list(), &vec![1]);
-```
-
-## AsAny derive
-
-Trait `amplify::AsAny` allows simple conversion of any type into a generic
-"thick" pointer `&dyn Any` (see `::core::any::Any`), that can be later
-converted back to the original type with a graceful failing for all other
-conversions. `AsAny` derive macro implements this trait (adding `Self: 'static`
-for generic types and honoring `#[amplify_crate(path)]`, which defaults to
-`::amplify`):
-
-### Example
-
-```rust
-use amplify::AsAny as _;
-use amplify_derive::AsAny;
-
-#[derive(AsAny, Copy, Clone, PartialEq, Eq, Debug)]
-struct Point {
-    pub x: u64,
-    pub y: u64,
-}
-
-#[derive(AsAny, PartialEq, Debug)]
-struct Circle {
-    pub radius: f64,
-    pub center: Point,
-}
-
-let mut point = Point { x: 1, y: 2 };
-let point_ptr = point.as_any();
-
-let mut circle = Circle {
-    radius: 18.,
-    center: point,
-};
-let circle_ptr = circle.as_any();
-
-assert_eq!(point_ptr.downcast_ref(), Some(&point));
-assert_eq!(circle_ptr.downcast_ref(), Some(&circle));
-assert_eq!(circle_ptr.downcast_ref::<Point>(), None);
-
-let p = point_ptr.downcast_ref::<Point>().unwrap();
-assert_eq!(p.x, 1)
 ```

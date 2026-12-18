@@ -22,7 +22,7 @@ all = "warn"
 
 [package]
 name = "amplify_derive"
-version = "5.0.0-beta.1"
+version = "5.0.0-beta.5"
 description = "Powerful derivation macros; part of the 'amplify' library"
 authors = [
     "Dr. Maxim Orlovsky <dr@orlovsky.ch>",
@@ -47,7 +47,7 @@ proc-macro2.workspace = true
 amplify_syn = { version = "3.0.0-beta.1", path = "syn" }
 
 [dev-dependencies]
-amplify = { version = "4.0.0", default-features = false, features = ["std", "hex"] }
+amplify = { version = "5.0.0-beta.5", default-features = false, features = ["std", "hex"] }
 prettyplease = "0.3"
 trybuild = "1"
 

@@ -54,7 +54,6 @@ fn expand(item: &Item) -> TokenStream2 {
                 Some(name) if name == "Display" => crate::display::inner,
                 Some(name) if name == "Error" => crate::error::inner,
                 Some(name) if name == "From" => crate::from::inner,
-                Some(name) if name == "AsAny" => crate::as_any::inner,
                 Some(name) if name == "Getters" => crate::getters::derive,
                 Some(name) if name == "Wrapper" => crate::wrapper::inner,
                 Some(name) if name == "WrapperMut" => crate::wrapper::inner_mut,

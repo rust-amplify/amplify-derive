@@ -42,7 +42,7 @@ impl ::core::fmt::Display for Shout {
 #[automatically_derived]
 impl<T, U> ::core::fmt::Display for Generic<T, U>
 where
-    T: ::core::borrow::Borrow<str>,
+    T: ::core::fmt::Display,
     U: ::core::fmt::Debug,
 {
     fn fmt(&self, __amplify_f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
@@ -53,8 +53,16 @@ where
             ..
         } = self;
         ::core::write!(
-            __amplify_f, "[{_0}] {_1:?} {width:>_2$}", _0 = __amplify_field_0.join(", "),
-            _1 = __amplify_field_1, width = __amplify_field_2, _2 = __amplify_field_2
+            __amplify_f, "[{_0}] {_1:?} {width:>_2$}", _0 = ::core::fmt::from_fn(|
+            __amplify_sep_f : & mut ::core::fmt::Formatter < '_ > | { let mut
+            __amplify_iter = __amplify_field_0.iter(); if let
+            ::core::option::Option::Some(__amplify_first) =
+            ::core::iter::Iterator::next(& mut __amplify_iter) {
+            ::core::write!(__amplify_sep_f, "{}", __amplify_first) ?; for __amplify_item
+            in __amplify_iter { __amplify_sep_f.write_str(", ") ?;
+            ::core::write!(__amplify_sep_f, "{}", __amplify_item) ?; } }
+            ::core::result::Result::Ok(()) }), _1 = __amplify_field_1, width =
+            __amplify_field_2, _2 = __amplify_field_2
         )
     }
 }

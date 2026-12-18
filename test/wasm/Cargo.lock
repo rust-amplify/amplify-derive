@@ -4,20 +4,27 @@ version = 4
 
 [[package]]
 name = "amplify"
-version = "4.9.0"
+version = "5.0.0-beta.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f7fb4ac7c881e54a8e7015e399b6112a2a5bc958b6c89ac510840ff20273b31"
+checksum = "0a815256d965afc128b2b5f8baf10cdaaeee25c6ffa0fd2ad9d22f9dd7bba7cd"
 dependencies = [
+ "amplify_io",
  "amplify_num",
- "ascii",
- "getrandom 0.2.17",
- "getrandom 0.3.4",
- "wasm-bindgen",
+ "amplify_str",
+ "collections-traits",
+ "confined",
+ "confined_io",
 ]
 
 [[package]]
+name = "amplify_ascii"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c05afcca064cea7feb0864712599d335c056f0d5ff8c0e7fed7d44122714492f"
+
+[[package]]
 name = "amplify_derive"
-version = "5.0.0-beta.1"
+version = "5.0.0-beta.5"
 dependencies = [
  "amplify_syn",
  "proc-macro2",
@@ -36,13 +43,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "amplify_num"
-version = "0.5.4"
+name = "amplify_io"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afed304556696656d2d71495e1e5f2c4b524a3fb6eb0f2f3778ffc482a40b8a8"
+checksum = "92773b93ee0209dd7352cceb5bedeeb7d9915be76138a04f8a69b23ba8fae6d6"
+
+[[package]]
+name = "amplify_num"
+version = "0.6.0-beta.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ed6e6f82871ed9f8895b60b8f6e5262151b0b9c28e5bb1bf36555be0c61bb11"
+
+[[package]]
+name = "amplify_str"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4eb5cc9483d42e7a3f73f1fd7b09974289e63556ef31f5cdafcd7e4ea086c895"
 dependencies = [
- "wasm-bindgen",
+ "amplify_ascii",
+ "amplify_stringly",
 ]
+
+[[package]]
+name = "amplify_stringly"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "367eae5f7a0e1856bd580f444301d7bd44ca6945684ee917f6560db657dc7911"
 
 [[package]]
 name = "amplify_syn"
@@ -52,12 +78,6 @@ dependencies = [
  "quote",
  "syn",
 ]
-
-[[package]]
-name = "ascii"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
 
 [[package]]
 name = "autocfg"
@@ -94,6 +114,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "collections-traits"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0453466d5d5a91012dc077696c0b1ee66dbdc6be294e9a70b8a8727f43c3fefb"
+
+[[package]]
+name = "confined"
+version = "0.5.0-beta.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e216c8495552cacf3d37c35e8d9858596c5c81056a1f38b77460b5c3c3791538"
+dependencies = [
+ "amplify_ascii",
+ "amplify_num",
+ "collections-traits",
+]
+
+[[package]]
+name = "confined_io"
+version = "0.5.0-beta.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2a3a07841eb506aa2b28a67424a26788b2b052839639784b1e1fdd1996fb6d5"
+dependencies = [
+ "amplify_io",
+ "amplify_num",
+ "confined",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -124,33 +172,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "getrandom"
-version = "0.2.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
-dependencies = [
- "cfg-if",
- "js-sys",
- "libc",
- "wasi",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "getrandom"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
-dependencies = [
- "cfg-if",
- "js-sys",
- "libc",
- "r-efi",
- "wasip2",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -166,12 +187,6 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
-
-[[package]]
-name = "libc"
-version = "0.2.191"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libm"
@@ -243,12 +258,6 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
-
-[[package]]
-name = "r-efi"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
 name = "rustversion"
@@ -354,21 +363,6 @@ checksum = "29790946404f91d9c5d06f9874efddea1dc06c5efe94541a7d6863108e3a5e4b"
 dependencies = [
  "same-file",
  "winapi-util",
-]
-
-[[package]]
-name = "wasi"
-version = "0.11.1+wasi-snapshot-preview1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
-
-[[package]]
-name = "wasip2"
-version = "1.0.4+wasi-0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
-dependencies = [
- "wit-bindgen",
 ]
 
 [[package]]
@@ -487,12 +481,6 @@ checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
 ]
-
-[[package]]
-name = "wit-bindgen"
-version = "0.57.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "zmij"

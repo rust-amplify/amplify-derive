@@ -240,7 +240,10 @@ impl<'a> Item<'a> {
             keys.push(key.clone());
             let value = binding(index);
             Some(match &self.separators[index] {
-                Some(separator) => quote! { #key = #value.join(#separator) },
+                Some(separator) => {
+                    let joined = joined(&value, separator);
+                    quote! { #key = #joined }
+                }
                 None => quote! { #key = #value },
             })
         });
@@ -330,6 +333,28 @@ fn binding(index: usize) -> Ident {
 
 /// The formatter, which a field or constant named `f` must not shadow.
 fn formatter() -> Ident { Ident::new("__amplify_f", Span::mixed_site()) }
+
+/// Formats the items of `value` with `separator` between them, without
+/// allocating.
+fn joined(value: &Ident, separator: &LitStr) -> TokenStream2 {
+    let sep_f = Ident::new("__amplify_sep_f", Span::mixed_site());
+    let iter = Ident::new("__amplify_iter", Span::mixed_site());
+    let first = Ident::new("__amplify_first", Span::mixed_site());
+    let item = Ident::new("__amplify_item", Span::mixed_site());
+    quote! {
+        ::core::fmt::from_fn(|#sep_f: &mut ::core::fmt::Formatter<'_>| {
+            let mut #iter = #value.iter();
+            if let ::core::option::Option::Some(#first) = ::core::iter::Iterator::next(&mut #iter) {
+                ::core::write!(#sep_f, "{}", #first)?;
+                for #item in #iter {
+                    #sep_f.write_str(#separator)?;
+                    ::core::write!(#sep_f, "{}", #item)?;
+                }
+            }
+            ::core::result::Result::Ok(())
+        })
+    }
+}
 
 pub(crate) fn inner(input: DeriveInput) -> Result<TokenStream2> {
     let (impl_generics, ty_generics, _) = input.generics.split_for_impl();

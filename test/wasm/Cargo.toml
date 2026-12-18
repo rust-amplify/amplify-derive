@@ -4,16 +4,17 @@ members = ["."]
 [package]
 name = "amplify_derive_wasm_test"
 version = "0.1.0"
-description = "A no_std crate which uses every amplify_derive macro and is tested on wasm32"
+description = "A no_std, no-alloc crate which uses every amplify_derive macro and is tested on wasm32"
 edition = "2024"
 publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+doctest = false
 
 [dependencies]
 amplify_derive = { path = "../.." }
-amplify = { version = "4.0.0", default-features = false }
+amplify = { version = "5.0.0-beta.5", default-features = false, features = ["hex"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2.84"

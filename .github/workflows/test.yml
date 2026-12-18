@@ -44,7 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build & test
         run: cargo test --workspace --all-features --no-fail-fast --locked
-      - name: Test the generated code in a no_std crate
+      - name: Test the generated code in a no_std, no-alloc crate
         run: cargo test --manifest-path test/wasm/Cargo.toml --locked
   wasm-testing:
     runs-on: ubuntu-latest
@@ -54,10 +54,12 @@ jobs:
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master = v1.82.0
         with:
           toolchain: stable
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, thumbv6m-none-eabi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: test/wasm
+      - name: Link the generated code on bare-metal without a global allocator
+        run: cargo rustc --manifest-path test/wasm/Cargo.toml --lib --target thumbv6m-none-eabi --locked -- --crate-type=staticlib
       - uses: jetli/wasm-pack-action@0d096b08b4e5a7de8c28de67e11e945404e9eefa # v0.4.0
       - name: Test the generated code in Node.js
         run: wasm-pack test --node test/wasm
